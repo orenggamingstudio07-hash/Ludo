@@ -263,7 +263,7 @@ img {
   display: grid;
   grid-template-columns:
     var(--main-header-avatar-width) minmax(0, 1fr)
-    var(--main-header-wallet-width) var(--main-header-action-size)
+    auto var(--main-header-action-size)
     var(--main-header-action-size);
   align-items: center;
   column-gap: var(--main-header-column-gap);
@@ -378,12 +378,14 @@ img {
 .main-header-wallet {
   position: relative;
   z-index: 2;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
-  width: var(--main-header-wallet-width);
+  justify-content: center;
+  gap: 0.42rem;
+  width: auto;
+  min-width: max-content;
   height: var(--main-header-wallet-height);
-  padding: 0 0.58rem 0 2rem;
+  padding: 0 0.72rem 0 0.56rem;
   border-radius: 999px;
   border: 1.5px solid rgba(155, 200, 255, 0.42);
   background: linear-gradient(180deg, #061844 0%, #0b245e 100%);
@@ -394,30 +396,24 @@ img {
 }
 
 .main-header-wallet-icon {
-  position: absolute;
-  left: 0.42rem;
-  top: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   color: #ffd778;
-  font-size: 1.15rem;
+  font-size: 1.12rem;
   line-height: 1;
-  transform: translateY(-50%);
 }
 
 .main-header-wallet-value {
   position: relative;
   z-index: 1;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
   color: #ffefcf;
   font-size: 0.84rem;
   font-weight: 800;
   line-height: 1;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   text-shadow: 0 0.08rem 0.18rem rgba(0, 0, 0, 0.36);
 }
 
@@ -530,12 +526,14 @@ img {
 .game-header-wallet {
   position: relative;
   justify-self: center;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
-  width: clamp(7.05rem, 23.8vw, 7.9rem);
+  justify-content: center;
+  gap: 0.45rem;
+  width: auto;
+  min-width: max-content;
   height: clamp(2.22rem, 7.5vw, 2.5rem);
-  padding: 0 clamp(0.58rem, 2vw, 0.72rem) 0 clamp(2.15rem, 6.8vw, 2.38rem);
+  padding: 0 0.85rem 0 0.65rem;
   border-radius: 999px;
   border: 1.5px solid rgba(155, 200, 255, 0.42);
   background: linear-gradient(180deg, #061844 0%, #0b245e 100%);
@@ -545,29 +543,23 @@ img {
 }
 
 .game-header-wallet-icon {
-  position: absolute;
-  left: 0.48rem;
-  top: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   color: #ffd778;
-  font-size: clamp(1.2rem, 3.8vw, 1.38rem);
+  font-size: clamp(1.18rem, 3.8vw, 1.35rem);
   line-height: 1;
-  transform: translateY(-50%);
 }
 
 .game-header-wallet-value {
   position: relative;
   z-index: 1;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
   color: #fff1d8;
   font-size: clamp(0.86rem, 2.9vw, 1rem);
   font-weight: 900;
   line-height: 1;
-  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
   text-shadow: 0 0.08rem 0 rgba(64, 34, 26, 0.7);
   white-space: nowrap;
 }
@@ -4952,8 +4944,8 @@ body:has(.screen-provider-opening)::before {
   }
 
   .main-header-wallet {
-    padding-left: 2.08rem;
-    padding-right: 1rem;
+    padding: 0 0.58rem 0 0.46rem;
+    gap: 0.34rem;
   }
 
   .main-header-wallet-value {
