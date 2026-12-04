@@ -76,6 +76,7 @@ data class WalletTransactionDocument(
     val amount: Long,
     val currency: String,
     val referenceId: String,
+    val roundId: String? = null,
     val description: String,
     val idempotencyKey: String?,
     val createdAt: Instant,
@@ -638,6 +639,7 @@ class WalletService(
                             description = debitDescription,
                             idempotencyKey = reservationKey,
                             transactionIdOverride = transactionId,
+                            roundId = roundId,
                         ).thenReturn(
                             WalletReservation(
                                 userId = userId,
@@ -667,6 +669,7 @@ class WalletService(
                                 description = ludoDebitStatement(amount, transactionId, roomId),
                                 idempotencyKey = reservationKey,
                                 transactionIdOverride = transactionId,
+                                roundId = roundId,
                             ).thenReturn(WalletReservation(userId, transactionId, amount))
                         }
 
@@ -971,6 +974,7 @@ class WalletService(
         description: String,
         idempotencyKey: String?,
         transactionIdOverride: String? = null,
+        roundId: String? = null,
     ): Mono<Void> {
         val now = Instant.now(clock)
         val transactionId = if (
@@ -996,6 +1000,7 @@ class WalletService(
             amount = amount,
             currency = walletCurrency,
             referenceId = referenceId,
+            roundId = roundId,
             description = description,
             idempotencyKey = idempotencyKey,
             createdAt = now,
@@ -1073,6 +1078,7 @@ class WalletService(
                     referenceId = payoutReferenceId,
                     description = ludoCreditStatement(winnerPayoutAmount, matchId, "winner payout", roomId),
                     idempotencyKey = matchId,
+                    roundId = matchId,
                 )
             }
     }

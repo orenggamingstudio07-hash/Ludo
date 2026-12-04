@@ -326,17 +326,44 @@ const HISTORY_VISIBLE_TYPES = new Set([
   "ROOM_REFUND",
 ]);
 
+function extractRoundId(transaction) {
+  const direct = typeof transaction.roundId === "string" ? transaction.roundId.trim() : "";
+  if (direct) {
+    return direct;
+  }
+
+  const idem = typeof transaction.idempotencyKey === "string" ? transaction.idempotencyKey.trim() : "";
+  if (idem.startsWith("match_")) {
+    return idem;
+  }
+
+  const description = typeof transaction.description === "string" ? transaction.description : "";
+  const matchInDesc = description.match(/\b(match_[a-zA-Z0-9_-]+)\b/);
+  if (matchInDesc?.[1]) {
+    return matchInDesc[1];
+  }
+
+  const ref = typeof transaction.referenceId === "string" ? transaction.referenceId.trim() : "";
+  if (ref) {
+    return ref;
+  }
+
+  return typeof transaction.id === "string" ? transaction.id.trim() : "";
+}
+
 function normalizeWalletHistoryItem(transaction) {
   const normalizedTransaction = normalizeWalletTransaction(transaction);
   const outcome =
     WALLET_HISTORY_OUTCOMES[normalizedTransaction.type] ?? "Wallet";
   const roomId = normalizedTransaction.meta || null;
-  const endNote = readMatchEndNote(roomId);
+  const roundId = extractRoundId(transaction) || roomId || null;
+  const endNote = readMatchEndNote(roomId) || readMatchEndNote(roundId);
 
   return {
     id: normalizedTransaction.id,
     room: roomId,
     roomId,
+    roundId,
     roomLabel: formatRoomIdLabel(roomId),
     title: endNote?.title || outcome,
     type: normalizedTransaction.type,
