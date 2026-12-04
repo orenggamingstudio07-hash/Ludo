@@ -11,7 +11,10 @@ import {
   createPlayRouteState,
   mockBootState,
 } from "@/app/lib/mock-state";
-import { IS_FRIENDS_MODE_VISIBLE } from "@/app/lib/features";
+import {
+  IS_FRIENDS_MODE_VISIBLE,
+  IS_TOURNAMENT_MODE_VISIBLE,
+} from "@/app/lib/features";
 import { pickStableBotName } from "@/app/lib/bot-usernames";
 import { Dice3D } from "@/app/components/dice-3d";
 import {
@@ -3720,7 +3723,7 @@ function PlayerModeCard({ players, tone, onPlay }) {
         <img
           src={
             players === 2
-              ? "/assets/duo_game_mode-Photoroom%20(1).png"
+              ? "/assets/Two-Player%20Game%20Button-Photoroom.webp"
               : "/assets/four_player_game_mode-Photoroom%20(1).png"
           }
           alt=""
@@ -3803,7 +3806,9 @@ function MenuScreen({
               onPlay={() => onModeSelect("online4")}
             />
           </div>
-          <Link className="menu-tournament-link" href="/tournaments">Tournament Mode →</Link>
+          {IS_TOURNAMENT_MODE_VISIBLE ? (
+            <Link className="menu-tournament-link" href="/tournaments">Tournament Mode →</Link>
+          ) : null}
           {IS_FRIENDS_MODE_VISIBLE ? (
             <button type="button" className="private-room-primary-button menu-custom-room-button" onClick={() => onModeSelect("friends")}>
               Custom Room <span>Create or join with friends</span>
