@@ -341,6 +341,17 @@ function resolveOnlineLobbyPollDelayMs(room, match) {
     return ONLINE_LOBBY_POLL_MS;
   }
 
+  if (String(room.status || "").toUpperCase() === "FINISHED") {
+    return ONLINE_LOBBY_POLL_MS;
+  }
+
+  const retryAtMs = room.startRetryAt
+    ? new Date(room.startRetryAt).getTime()
+    : null;
+  if (retryAtMs && retryAtMs > Date.now()) {
+    return Math.min(Math.max(retryAtMs - Date.now(), ONLINE_LOBBY_POLL_MS), 10000);
+  }
+
   const isStarting = String(room.status || "").toUpperCase() === "STARTING";
   const waitingDeadlineMs = room.waitingDeadlineAt
     ? new Date(room.waitingDeadlineAt).getTime()
@@ -5960,7 +5971,8 @@ function WaitingLobbyScreen({
   onOpenHistory,
 }) {
   const isStarting = isOnlineLobbyStarting(room);
-  const hasTimedOut = countdownMs <= 0 || isStarting;
+  const isFailed = String(room?.status || "").toUpperCase() === "FINISHED";
+  const hasTimedOut = countdownMs <= 0 || isStarting || isFailed;
 
   return (
     <AppFrame
@@ -6023,11 +6035,13 @@ function WaitingLobbyScreen({
             {hasTimedOut ? "00:00" : formatCountdown(countdownMs)}
           </strong>
           <span className="waiting-timer-meta">
-            {isStarting
-              ? "Starting match..."
-              : hasTimedOut
-                ? "Preparing players..."
-                : "Table starts when ready"}
+            {isFailed
+              ? "Match could not start"
+              : isStarting
+                ? "Starting match..."
+                : hasTimedOut
+                  ? "Preparing players..."
+                  : "Table starts when ready"}
           </span>
         </div>
 
@@ -8461,13 +8475,40 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
         setIsOnlineBootstrapping(false);
 
         const lobbyRoomId = response.room?.roomId ?? response.room?.id;
+        const roomStatus = String(response.room?.status || "").toUpperCase();
+        const startFailureMessage =
+          response.startFailureMessage || response.room?.startFailureMessage || "";
 
-        if (response.startFailureMessage) {
+        if (startFailureMessage) {
           console.error("[Ludo online lobby] Match start failed", {
             roomId: lobbyRoomId,
-            message: response.startFailureMessage,
+            status: roomStatus,
+            message: startFailureMessage,
           });
-          setStatusMessage(response.startFailureMessage);
+          setStatusMessage(startFailureMessage);
+          await refreshWallet(sessionToken);
+
+          if (isSessionExpiredError({ message: startFailureMessage })) {
+            setLobbyRoom(null);
+            setMatch(null);
+            const closeUrl = getLaunchCloseUrl();
+            if (closeUrl) {
+              exitGame(closeUrl);
+            } else {
+              navigateToMenu(router);
+            }
+            return;
+          }
+
+          if (roomStatus === "FINISHED") {
+            lobbyStartingSinceRef.current = null;
+            return;
+          }
+        } else if (roomStatus === "FINISHED") {
+          lobbyStartingSinceRef.current = null;
+          setStatusMessage("Lobby closed before the match could start.");
+          await refreshWallet(sessionToken);
+          return;
         } else if (isOnlineLobbyStarting(response.room)) {
           if (!lobbyStartingSinceRef.current) {
             lobbyStartingSinceRef.current = Date.now();
@@ -8522,8 +8563,12 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
             }
             return;
           }
-          // Do not keep retrying when the player cannot afford the entry fee.
-          if (isInsufficientBalanceError(error)) {
+          // Do not keep retrying when the player cannot afford the entry fee or lobby closed.
+          if (
+            isInsufficientBalanceError(error) ||
+            String(error?.message || "").toLowerCase().includes("unable to start match") ||
+            String(error?.message || "").toLowerCase().includes("operator wallet session")
+          ) {
             setLobbyRoom(null);
             setMatch(null);
             navigateToHref(

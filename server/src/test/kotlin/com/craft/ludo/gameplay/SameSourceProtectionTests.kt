@@ -132,12 +132,32 @@ class SameSourceProtectionTests {
         assertThat(sameSourceReasonForSeatPair(left, right)).isEqualTo("unknown")
     }
 
+    @Test
+    fun `allows players from different operators even if operatorUserId matches`() {
+        val seat = realSeat(
+            userId = "123games-001:42",
+            operatorUserId = "42",
+            ipAddress = "203.0.113.25",
+            operatorId = "123GAMES-001",
+        )
+        val principal = principal(
+            userId = "aakda-001:42",
+            operatorUserId = "42",
+            ipAddress = "203.0.113.26",
+            operatorId = "AAKDA-001",
+        )
+
+        assertThat(isSameSourceRealPlayerSeat(seat, principal)).isFalse()
+        assertThat(sameSourceReasonForSeat(seat, principal)).isEqualTo("unknown")
+    }
+
     private fun realSeat(
         userId: String,
         operatorUserId: String?,
         ipAddress: String?,
         isBot: Boolean = false,
         isAbandoned: Boolean = false,
+        operatorId: String = "operator",
     ) = RoomSeat(
         userId = userId,
         displayName = userId,
@@ -147,19 +167,20 @@ class SameSourceProtectionTests {
         joinedAt = Instant.parse("2026-06-30T00:00:00Z"),
         ipAddress = ipAddress,
         operatorUserId = operatorUserId,
-        operatorId = "operator",
+        operatorId = operatorId,
     )
 
     private fun principal(
         userId: String,
         operatorUserId: String?,
         ipAddress: String?,
+        operatorId: String = "operator",
     ) = SessionPrincipal(
         id = userId,
         sessionToken = "session-$userId",
         displayName = userId,
         ipAddress = ipAddress,
         operatorUserId = operatorUserId,
-        operatorId = "operator",
+        operatorId = operatorId,
     )
 }

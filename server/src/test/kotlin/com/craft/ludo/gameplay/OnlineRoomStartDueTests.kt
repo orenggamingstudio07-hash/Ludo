@@ -179,6 +179,27 @@ class OnlineRoomStartDueTests {
         assertThat(canProcessOnlineWaitingRoom(room, now, "instance-a")).isTrue()
     }
 
+    @Test
+    fun `does not restart full waiting room while startRetryAt backoff is active`() {
+        val now = Instant.parse("2026-01-01T12:00:00Z")
+        val room = onlineWaitingRoom(
+            ownedWaitingDeadlineAt = now.plusSeconds(3),
+            maxPlayers = 2,
+            seats = listOf(
+                humanSeat("123games-001:user1", "blue"),
+                humanSeat("aakda-001:user2", "red"),
+            ),
+            startRetryAt = now.plusSeconds(3),
+            startFailureCount = 1,
+        )
+
+        assertThat(isOnlineWaitingRoomFull(room)).isTrue()
+        assertThat(isOnlineRoomStartBackoffActive(room, now)).isTrue()
+        assertThat(shouldStartOnlineWaitingRoom(room, now)).isFalse()
+        assertThat(canProcessOnlineWaitingRoom(room, now, "instance-a")).isFalse()
+        assertThat(shouldStartOnlineWaitingRoom(room, now.plusSeconds(3))).isTrue()
+    }
+
     private fun humanSeat(userId: String, color: String): RoomSeat =
         RoomSeat(
             userId = userId,
@@ -205,6 +226,8 @@ class OnlineRoomStartDueTests {
         ownerInstanceId: String = "instance-a",
         maxPlayers: Int = 2,
         seats: List<RoomSeat> = listOf(humanSeat("player-1", "blue")),
+        startRetryAt: Instant? = null,
+        startFailureCount: Int = 0,
     ): RoomDocument {
         return RoomDocument(
             mode = RoomMode.ONLINE_PUBLIC,
@@ -217,6 +240,8 @@ class OnlineRoomStartDueTests {
             ownedWaitingDeadlineAt = ownedWaitingDeadlineAt,
             startAttemptId = startAttemptId,
             seats = seats,
+            startRetryAt = startRetryAt,
+            startFailureCount = startFailureCount,
         )
     }
 }

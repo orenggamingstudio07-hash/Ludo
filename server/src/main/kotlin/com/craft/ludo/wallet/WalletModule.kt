@@ -433,12 +433,31 @@ class WalletService(
      * Soft balance gate used before seating a player in a lobby.
      * Refreshes operator balance when available; never debits.
      */
-    fun requireSufficientBalance(userId: String, amount: Long): Mono<WalletAccountDocument> {
+    fun requireSufficientBalance(
+        userId: String,
+        amount: Long,
+        platformSessionToken: String? = null,
+    ): Mono<WalletAccountDocument> {
         require(amount > 0) { "Required balance amount must be positive." }
 
-        return refreshOperatorWalletBalance(userId)
-            .onErrorResume { error -> recoverWalletOverviewAccount(userId, error) }
-            .switchIfEmpty(recoverWalletOverviewAccount(userId))
+        return isOperatorIdentityUser(userId, platformSessionToken)
+            .flatMap { isOperator ->
+                if (isOperator && (operationsWalletClient.isEnabled() || sessionBindingService.isEnabled())) {
+                    refreshOperatorWalletBalance(userId, platformSessionToken)
+                        .switchIfEmpty(
+                            Mono.error(
+                                DomainException(
+                                    HttpStatus.UNAUTHORIZED,
+                                    "Operator wallet session is invalid or expired. Please re-launch from the operator.",
+                                ),
+                            ),
+                        )
+                } else {
+                    refreshOperatorWalletBalance(userId, platformSessionToken)
+                        .onErrorResume { error -> recoverWalletOverviewAccount(userId, error) }
+                        .switchIfEmpty(recoverWalletOverviewAccount(userId))
+                }
+            }
             .flatMap { account ->
                 if (account.availableBalance < amount) {
                     Mono.error(
@@ -577,7 +596,7 @@ class WalletService(
                 if (operatorToken.isNullOrBlank() || operatorUserId.isNullOrBlank() || operatorId.isNullOrBlank()) {
                     return@flatMap Mono.error(
                         DomainException(
-                            HttpStatus.BAD_GATEWAY,
+                            HttpStatus.UNAUTHORIZED,
                             "Operator wallet session is incomplete. Please re-launch from the operator.",
                         ),
                     )
@@ -658,25 +677,40 @@ class WalletService(
             }
             .switchIfEmpty(
                 Mono.defer {
-                    val workflow = adjustBalances(userId, -amount, amount)
-                        .switchIfEmpty(Mono.error(DomainException(HttpStatus.CONFLICT, "Insufficient wallet balance.")))
-                        .flatMap {
-                            persistLedger(
-                                userId = userId,
-                                amount = amount,
-                                type = WalletTransactionType.ROOM_RESERVATION,
-                                referenceId = roomId,
-                                description = ludoDebitStatement(amount, transactionId, roomId),
-                                idempotencyKey = reservationKey,
-                                transactionIdOverride = transactionId,
-                                roundId = roundId,
-                            ).thenReturn(WalletReservation(userId, transactionId, amount))
-                        }
+                    isOperatorIdentityUser(userId, platformSessionToken)
+                        .flatMap { isOperator ->
+                            if (isOperator) {
+                                releaseIdempotency(idempotencyScope, reservationKey)
+                                    .then(
+                                        Mono.error<WalletReservation>(
+                                            DomainException(
+                                                HttpStatus.UNAUTHORIZED,
+                                                "Operator wallet session is invalid or expired. Please re-launch from the operator.",
+                                            ),
+                                        ),
+                                    )
+                            } else {
+                                val workflow = adjustBalances(userId, -amount, amount)
+                                    .switchIfEmpty(Mono.error(DomainException(HttpStatus.CONFLICT, "Insufficient wallet balance.")))
+                                    .flatMap {
+                                        persistLedger(
+                                            userId = userId,
+                                            amount = amount,
+                                            type = WalletTransactionType.ROOM_RESERVATION,
+                                            referenceId = roomId,
+                                            description = ludoDebitStatement(amount, transactionId, roomId),
+                                            idempotencyKey = reservationKey,
+                                            transactionIdOverride = transactionId,
+                                            roundId = roundId,
+                                        ).thenReturn(WalletReservation(userId, transactionId, amount))
+                                    }
 
-                    transactionalOperator.transactional(workflow)
-                        .onErrorResume { error ->
-                            releaseIdempotency(idempotencyScope, reservationKey)
-                                .then(Mono.error(error))
+                                transactionalOperator.transactional(workflow)
+                                    .onErrorResume { error ->
+                                        releaseIdempotency(idempotencyScope, reservationKey)
+                                            .then(Mono.error(error))
+                                    }
+                            }
                         }
                 },
             )
@@ -757,36 +791,80 @@ class WalletService(
     fun refundReservation(reservation: WalletReservation, roomId: String): Mono<Void> {
         val hasConfirmedExternalDebit = reservation.externalDebitTransactionId != null &&
             reservation.externalDebitConfirmed
-        val releaseReservedBalance = if (!hasConfirmedExternalDebit) {
-            adjustBalances(reservation.userId, reservation.amount, -reservation.amount)
-                .switchIfEmpty(
-                    Mono.error(DomainException(HttpStatus.CONFLICT, "Reserved balance not available for refund.")),
-                )
-                .then()
-        } else {
-            Mono.empty()
-        }
+        val refundTxnId = "rfd_${reservation.transactionId}"
+        val refundScope = "wallet:room-refund:${reservation.transactionId}"
+        val refundKey = "refund"
 
-        val workflow = enqueueExternalCreditIfNeeded(
-            reservation = reservation,
-            amount = reservation.amount,
-            txnId = newId("txn"),
-            description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
-            roundId = roomId,
-        )
-            .then(releaseReservedBalance)
-            .then(
-                persistLedger(
-                    userId = reservation.userId,
-                    amount = reservation.amount,
-                    type = WalletTransactionType.ROOM_REFUND,
-                    referenceId = roomId,
-                    description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
-                    idempotencyKey = reservation.transactionId,
-                ),
-            )
+        return walletTransactionRepository.existsById(refundTxnId)
+            .flatMap { alreadyRefunded ->
+                if (alreadyRefunded) {
+                    return@flatMap Mono.empty()
+                }
 
-        return transactionalOperator.transactional(workflow.then())
+                claimIdempotency(refundScope, refundKey)
+                    .then(
+                        if (hasConfirmedExternalDebit) {
+                            enqueueExternalCreditIfNeeded(
+                                reservation = reservation,
+                                amount = reservation.amount,
+                                txnId = refundTxnId,
+                                description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
+                                roundId = roomId,
+                            ).then(
+                                persistLedger(
+                                    userId = reservation.userId,
+                                    amount = reservation.amount,
+                                    type = WalletTransactionType.ROOM_REFUND,
+                                    referenceId = roomId,
+                                    description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
+                                    idempotencyKey = reservation.transactionId,
+                                    transactionIdOverride = refundTxnId,
+                                    roundId = roomId,
+                                ),
+                            )
+                        } else {
+                            val localWorkflow = adjustBalances(
+                                reservation.userId,
+                                reservation.amount,
+                                -reservation.amount,
+                            )
+                                .switchIfEmpty(
+                                    Mono.error(
+                                        DomainException(
+                                            HttpStatus.CONFLICT,
+                                            "Reserved balance not available for refund.",
+                                        ),
+                                    ),
+                                )
+                                .then(
+                                    persistLedger(
+                                        userId = reservation.userId,
+                                        amount = reservation.amount,
+                                        type = WalletTransactionType.ROOM_REFUND,
+                                        referenceId = roomId,
+                                        description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
+                                        idempotencyKey = reservation.transactionId,
+                                        transactionIdOverride = refundTxnId,
+                                        roundId = roomId,
+                                    ),
+                                )
+                            transactionalOperator.transactional(localWorkflow.then())
+                        },
+                    )
+                    .onErrorResume { error ->
+                        if (error is DomainException &&
+                            error.status == HttpStatus.CONFLICT &&
+                            error.message.contains("Duplicate idempotency key")
+                        ) {
+                            return@onErrorResume walletTransactionRepository.existsById(refundTxnId)
+                                .flatMap { exists ->
+                                    if (exists) Mono.empty() else Mono.error(error)
+                                }
+                        }
+                        releaseIdempotency(refundScope, refundKey)
+                            .then(Mono.error(error))
+                    }
+            }
     }
 
     fun payoutWinner(
@@ -1213,20 +1291,83 @@ class WalletService(
             )
         }
 
-        return sessionBindingService.findBindingByUserId(userId)
-            .flatMap { walletAccountRepository.findByUserId(userId) }
-            .switchIfEmpty(ensureGuestWalletBalance(userId))
+        return isOperatorIdentityUser(userId)
+            .flatMap { isOperator ->
+                if (isOperator) {
+                    walletAccountRepository.findByUserId(userId)
+                        .switchIfEmpty(
+                            error?.let { Mono.error(it) } ?: ensureAccount(userId),
+                        )
+                } else {
+                    walletAccountRepository.findByUserId(userId)
+                        .switchIfEmpty(ensureGuestWalletBalance(userId))
+                }
+            }
+    }
+
+    private fun isOperatorIdentityUser(
+        userId: String,
+        platformSessionToken: String? = null,
+    ): Mono<Boolean> {
+        val normalizedToken = platformSessionToken?.trim()?.takeIf { it.isNotEmpty() }
+        val tokenSessionHasOperator = if (normalizedToken != null) {
+            guestSessionRepository.findBySessionToken(normalizedToken)
+                .map { session ->
+                    !session.operatorId.isNullOrBlank() ||
+                        !session.partnerCode.isNullOrBlank() ||
+                        !session.operatorToken.isNullOrBlank()
+                }
+                .defaultIfEmpty(false)
+        } else {
+            Mono.just(false)
+        }
+
+        return tokenSessionHasOperator.flatMap { fromToken ->
+            if (fromToken) {
+                Mono.just(true)
+            } else {
+                sessionBindingService.findBindingByUserId(userId)
+                    .map { binding ->
+                        !binding.operatorId.isNullOrBlank() || !binding.partnerCode.isNullOrBlank()
+                    }
+                    .defaultIfEmpty(false)
+                    .flatMap { fromBinding ->
+                        if (fromBinding) {
+                            Mono.just(true)
+                        } else {
+                            guestSessionRepository.findFirstByUserIdOrderByUpdatedAtDesc(userId)
+                                .map { session ->
+                                    !session.operatorId.isNullOrBlank() ||
+                                        !session.partnerCode.isNullOrBlank() ||
+                                        !session.operatorToken.isNullOrBlank()
+                                }
+                                .defaultIfEmpty(false)
+                        }
+                    }
+            }
+        }
     }
 
     private fun resolveOperatorSession(
         userId: String,
         platformSessionToken: String?,
     ): Mono<GuestSessionDocument> {
+        val normalizedToken = platformSessionToken?.trim()?.takeIf { it.isNotEmpty() }
         if (!sessionBindingService.isEnabled()) {
-            return operatorSessionForUser(userId)
+            val byGuestToken = if (normalizedToken != null) {
+                guestSessionRepository.findBySessionToken(normalizedToken)
+                    .filter { session ->
+                        session.expiresAt.isAfter(Instant.now(clock)) &&
+                            !session.operatorToken.isNullOrBlank() &&
+                            !session.operatorUserId.isNullOrBlank() &&
+                            !session.operatorId.isNullOrBlank()
+                    }
+            } else {
+                Mono.empty()
+            }
+            return byGuestToken.switchIfEmpty(operatorSessionForUser(userId))
         }
 
-        val normalizedToken = platformSessionToken?.trim()?.takeIf { it.isNotEmpty() }
         val byToken = if (normalizedToken != null) {
             sessionBindingService.findBindingBySessionToken(normalizedToken)
         } else {

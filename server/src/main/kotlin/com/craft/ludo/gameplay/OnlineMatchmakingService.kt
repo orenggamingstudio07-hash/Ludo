@@ -9,6 +9,7 @@ import com.craft.ludo.wallet.WalletReservation
 import com.craft.ludo.wallet.WalletService
 import com.craft.ludo.wallet.resolveLevelPrizePool
 import org.slf4j.LoggerFactory
+import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.data.mongodb.core.FindAndModifyOptions
 import org.springframework.data.mongodb.core.ReactiveMongoTemplate
 import org.springframework.data.mongodb.core.query.Criteria
@@ -82,7 +83,7 @@ class OnlineMatchmakingService(
         )
         return resolveOnlineLevel(maxPlayers, normalizedLevelId)
             .flatMap { level ->
-                walletService.requireSufficientBalance(principal.id, level.entryFee)
+                walletService.requireSufficientBalance(principal.id, level.entryFee, principal.sessionToken)
                     .then(
                         instanceCoordinator.withLock("online-join", principal.id) {
                             joinUnlocked(principal, maxPlayers, level)
@@ -199,9 +200,18 @@ class OnlineMatchmakingService(
         return findExistingPublicRoomForUser(principal.id)
             .flatMap { room -> handleExistingRoom(room, principal, maxPlayers, level) }
             .switchIfEmpty(
-                findJoinablePublicRoom(principal, maxPlayers, level)
-                    .flatMap { room -> joinExistingWaitingRoom(room, principal, maxPlayers, level) }
-                    .switchIfEmpty(createWaitingRoom(principal, maxPlayers, level)),
+                consumeRecentFailedStartRoom(principal.id)
+                    .map { failedRoom ->
+                        JoinOnlineMatchResponse(
+                            room = failedRoom.toSummary(),
+                            startFailureMessage = failedRoom.lastStartFailureMessage,
+                        )
+                    }
+                    .switchIfEmpty(
+                        findJoinablePublicRoom(principal, maxPlayers, level)
+                            .flatMap { room -> joinExistingWaitingRoom(room, principal, maxPlayers, level) }
+                            .switchIfEmpty(createWaitingRoom(principal, maxPlayers, level)),
+                    ),
             )
     }
 
@@ -262,10 +272,15 @@ class OnlineMatchmakingService(
                         )
                         .onErrorResume { error ->
                             logStartFailure(waitingRoom, error)
-                            respondWithCurrentLobby(principal, maxPlayers, level, error.message)
+                            respondWithCurrentLobby(principal, maxPlayers, level, unwrapFailureMessage(error))
                         }
                 } else {
-                    Mono.just(JoinOnlineMatchResponse(room = waitingRoom.toSummary()))
+                    Mono.just(
+                        JoinOnlineMatchResponse(
+                            room = waitingRoom.toSummary(),
+                            startFailureMessage = waitingRoom.lastStartFailureMessage,
+                        ),
+                    )
                 }
             }
         }
@@ -287,10 +302,27 @@ class OnlineMatchmakingService(
             .map { current ->
                 JoinOnlineMatchResponse(
                     room = current.toSummary(),
-                    startFailureMessage = startFailureMessage,
+                    startFailureMessage = startFailureMessage ?: current.lastStartFailureMessage,
                 )
             }
-            .switchIfEmpty(createWaitingRoom(principal, maxPlayers, level, startImmediately = false))
+            .switchIfEmpty(
+                consumeRecentFailedStartRoom(principal.id)
+                    .map { failedRoom ->
+                        JoinOnlineMatchResponse(
+                            room = failedRoom.toSummary(),
+                            startFailureMessage = startFailureMessage ?: failedRoom.lastStartFailureMessage,
+                        )
+                    }
+                    .switchIfEmpty(
+                        if (!startFailureMessage.isNullOrBlank()) {
+                            Mono.error(
+                                DomainException(HttpStatus.BAD_GATEWAY, startFailureMessage),
+                            )
+                        } else {
+                            createWaitingRoom(principal, maxPlayers, level, startImmediately = false)
+                        },
+                    ),
+            )
     }
 
     private fun hydrateDeadlineIfNeeded(room: RoomDocument, now: Instant): Mono<RoomDocument> {
@@ -361,12 +393,13 @@ class OnlineMatchmakingService(
                 )
             }
             .flatMap { saved ->
-                if (isOnlineWaitingRoomFull(saved) || shouldStartOnlineWaitingRoom(saved, Instant.now(clock))) {
+                if (shouldStartOnlineWaitingRoom(saved, Instant.now(clock))) {
                     startPublicRoom(saved.id)
                         .flatMap { started -> toJoinResponse(started, principal, maxPlayers, level) }
+                        .switchIfEmpty(respondWithCurrentLobby(principal, maxPlayers, level))
                         .onErrorResume { error ->
                             logStartFailure(saved, error)
-                            respondWithCurrentLobby(principal, maxPlayers, level)
+                            respondWithCurrentLobby(principal, maxPlayers, level, unwrapFailureMessage(error))
                         }
                 } else {
                     Mono.just(JoinOnlineMatchResponse(room = saved.toSummary()))
@@ -437,7 +470,7 @@ class OnlineMatchmakingService(
                     .onErrorResume { error ->
                         logStartFailure(saved, error)
                         // Prefer the rolled-back WAITING seat over a stale pre-start summary.
-                        respondWithCurrentLobby(principal, maxPlayers, level)
+                        respondWithCurrentLobby(principal, maxPlayers, level, unwrapFailureMessage(error))
                     }
             }
     }
@@ -465,6 +498,14 @@ class OnlineMatchmakingService(
                         // Corrupt legacy state — finish instead of healing into WAITING+bots cycles.
                         finishLobbyRoom(room).then(Mono.empty())
                     }
+                    room.walletReservations.any { !it.synthetic } -> {
+                        // Never start a fresh debit round over un-refunded reservations.
+                        finishLobbyRoom(
+                            room,
+                            failureMessage = room.lastStartFailureMessage ?: "Previous entry fee reservation did not finish cleanly. Please try again.",
+                        ).then(Mono.empty())
+                    }
+                    isOnlineRoomStartBackoffActive(room, now) -> Mono.just(room)
                     else -> claimAndStart(room, now)
                 }
             }
@@ -488,6 +529,7 @@ class OnlineMatchmakingService(
             updatedAt = now,
             waitingDeadlineAt = null,
             ownedWaitingDeadlineAt = null,
+            startRetryAt = null,
             walletReservations = emptyList(),
         )
 
@@ -522,10 +564,9 @@ class OnlineMatchmakingService(
                             isOnlineRoomStartingStale(claimed, claimNow) -> {
                             finishLobbyRoom(claimed).then(Mono.empty())
                         }
-                        claimed.status == RoomStatus.WAITING && claimed.matchId == null &&
-                            claimed.seats.none { it.isBot } -> {
-                            // Lost the race back to WAITING — retry once.
-                            claimAndStart(claimed, Instant.now(clock))
+                        claimed.status == RoomStatus.WAITING && claimed.matchId == null -> {
+                            // Another instance either rolled back or reset; do not bypass backoff by retrying immediately.
+                            Mono.just(claimed)
                         }
                         else -> Mono.just(claimed)
                     }
@@ -561,7 +602,9 @@ class OnlineMatchmakingService(
             sessionTokens = sessionTokens,
         ).then(
             Flux.fromIterable(humans)
-                .concatMap { seat -> walletService.requireSufficientBalance(seat.userId, claimed.entryFee) }
+                .concatMap { seat ->
+                    walletService.requireSufficientBalance(seat.userId, claimed.entryFee, seat.sessionToken)
+                }
                 .then(
                     reserveEntryFeesForSeats(
                         realSeats = humans,
@@ -572,10 +615,6 @@ class OnlineMatchmakingService(
                     ),
                 ),
         )
-            .onErrorResume { error ->
-                logStartFailure(claimed, error)
-                rollbackStartingRoomToWaiting(claimed).then(Mono.error(error))
-            }
             .flatMap { humanReservations ->
                 val botReservations = syntheticBotFees(
                     claimed.seats.filter { it.isBot },
@@ -583,31 +622,46 @@ class OnlineMatchmakingService(
                 )
                 val allReservations = humanReservations + botReservations
                 val now = Instant.now(clock)
+                val claimedWithFees = claimed.copy(
+                    walletReservations = allReservations,
+                    updatedAt = now,
+                )
                 // Persist fees on the STARTING room before match creation so hung-start
                 // recovery can refund if createStartedMatch never completes.
-                roomRepository.save(
-                    claimed.copy(
-                        walletReservations = allReservations,
-                        updatedAt = now,
-                    ),
-                ).flatMap { roomWithFees ->
-                    matchService.createStartedMatch(roomWithFees, matchId)
-                        .then(roomRepository.findById(roomWithFees.id))
-                        .onErrorResume { error ->
-                            rollbackStartingRoomToWaiting(roomWithFees)
-                                .then(Mono.error(error))
-                        }
+                roomRepository.save(claimedWithFees)
+                    .flatMap { roomWithFees ->
+                        matchService.createStartedMatch(roomWithFees, matchId)
+                            .then(roomRepository.findById(roomWithFees.id))
+                    }
+                    .onErrorResume { error ->
+                        logStartFailure(claimedWithFees, error)
+                        val cause = unwrapStartFailureCause(error)
+                        rollbackStartingRoomToWaiting(claimedWithFees, failure = cause)
+                            .then(Mono.error(HandledStartFailureException(cause)))
+                    }
+            }
+            .onErrorResume { error ->
+                if (error is HandledStartFailureException) {
+                    return@onErrorResume Mono.error(error.cause ?: error)
                 }
+                val unrefunded = (error as? PartialReservationFailureException)?.unrefundedReservations.orEmpty()
+                val cause = unwrapStartFailureCause(error)
+                logStartFailure(claimed, cause)
+                rollbackStartingRoomToWaiting(
+                    claimed.copy(walletReservations = unrefunded),
+                    failure = cause,
+                ).then(Mono.error(cause))
             }
     }
 
     /**
-     * Undo a failed STARTING claim: refund any real fees, strip bots, restore WAITING.
-     * Uses a short retry delay so a hard debit failure cannot recreate rooms every poll.
+     * Undo a failed STARTING claim: refund any real fees, strip bots, and either
+     * back off briefly for a single transient retry or close the room with a failure message.
      */
     private fun rollbackStartingRoomToWaiting(
         room: RoomDocument,
-        retryDelayMillis: Long = 3_000L,
+        retryDelayMillis: Long = 5_000L,
+        failure: Throwable? = null,
     ): Mono<RoomDocument> {
         val now = Instant.now(clock)
         val humans = normalizeSeatColors(room.seats.filter { seat -> !seat.isBot && !seat.isAbandoned })
@@ -616,39 +670,91 @@ class OnlineMatchmakingService(
         }
 
         val realReservations = room.walletReservations.filter { reservation -> !reservation.synthetic }
-        val retryAt = now.plusMillis(retryDelayMillis.coerceAtLeast(1_000L))
+        val nextFailureCount = room.startFailureCount + 1
+        val failureMessage = failure?.let(::unwrapFailureMessage) ?: "Unable to start match. Any deducted entry fee has been refunded."
 
         log.warn(
-            "Rolling STARTING lobby back to WAITING roomId={} roomCode={} startAttemptId={} humans={} reservations={}",
+            "Rolling STARTING lobby back roomId={} roomCode={} startAttemptId={} humans={} reservations={} failureCount={} retryable={}",
             room.id,
             room.code,
             room.startAttemptId,
             humans.size,
             realReservations.size,
+            nextFailureCount,
+            isRetryableStartFailure(failure),
         )
 
-        return refundReservations(realReservations, room.id)
-            .then(
-                roomRepository.save(
-                    room.copy(
-                        seats = humans,
-                        status = RoomStatus.WAITING,
-                        startAttemptId = null,
-                        matchId = null,
-                        walletReservations = emptyList(),
-                        waitingDeadlineAt = retryAt,
-                        ownedWaitingDeadlineAt = retryAt,
-                        ownerInstanceId = instanceCoordinator.instanceId,
-                        updatedAt = now,
-                    ),
-                ),
-            )
+        return refundReservationsTrackingFailures(realReservations, room.id)
+            .flatMap { refundResult ->
+                val unrefunded = refundResult.unrefunded
+                val shouldClose =
+                    unrefunded.isNotEmpty() ||
+                        !isRetryableStartFailure(failure) ||
+                        room.startFailureCount >= MAX_ONLINE_ROOM_START_RETRIES
+
+                if (shouldClose) {
+                    if (unrefunded.isNotEmpty()) {
+                        log.error(
+                            "Failed to refund {} entry fee reservation(s) while closing roomId={} roomCode={}; retaining unrefunded records",
+                            unrefunded.size,
+                            room.id,
+                            room.code,
+                        )
+                    }
+                    roomRepository.save(
+                        room.copy(
+                            seats = humans,
+                            status = RoomStatus.FINISHED,
+                            startAttemptId = null,
+                            providerRoundId = null,
+                            matchId = null,
+                            walletReservations = unrefunded,
+                            waitingDeadlineAt = null,
+                            ownedWaitingDeadlineAt = null,
+                            startRetryAt = null,
+                            startFailureCount = nextFailureCount,
+                            lastStartFailureMessage = failureMessage,
+                            ownerInstanceId = instanceCoordinator.instanceId,
+                            updatedAt = now,
+                        ),
+                    )
+                } else {
+                    val retryAt = now.plusMillis(retryDelayMillis.coerceAtLeast(3_000L))
+                    roomRepository.save(
+                        room.copy(
+                            seats = humans,
+                            status = RoomStatus.WAITING,
+                            startAttemptId = null,
+                            providerRoundId = null,
+                            matchId = null,
+                            walletReservations = emptyList(),
+                            waitingDeadlineAt = retryAt,
+                            ownedWaitingDeadlineAt = retryAt,
+                            startRetryAt = retryAt,
+                            startFailureCount = nextFailureCount,
+                            lastStartFailureMessage = null,
+                            ownerInstanceId = instanceCoordinator.instanceId,
+                            updatedAt = now,
+                        ),
+                    )
+                }
+            }
     }
 
     private fun claimWaitingToStarting(prepared: RoomDocument): Mono<RoomDocument> {
         val criteria = Criteria.where("id").`is`(prepared.id)
             .and("status").`is`(RoomStatus.WAITING)
             .and("matchId").`is`(null)
+            .andOperator(
+                Criteria().orOperator(
+                    Criteria.where("walletReservations").size(0),
+                    Criteria.where("walletReservations").exists(false),
+                ),
+                Criteria().orOperator(
+                    Criteria.where("startRetryAt").`is`(null),
+                    Criteria.where("startRetryAt").lte(prepared.updatedAt),
+                ),
+            )
         val update = Update()
             .set("status", RoomStatus.STARTING)
             .set("startAttemptId", prepared.startAttemptId)
@@ -659,6 +765,7 @@ class OnlineMatchmakingService(
             .set("updatedAt", prepared.updatedAt)
             .set("waitingDeadlineAt", null)
             .set("ownedWaitingDeadlineAt", null)
+            .set("startRetryAt", null)
 
         return mongoTemplate.findAndModify(
             Query.query(criteria),
@@ -703,12 +810,26 @@ class OnlineMatchmakingService(
         if (room.status == RoomStatus.ACTIVE && room.matchId != null) {
             return respondForActiveRoom(room, principal, maxPlayers, level)
         }
+        if (room.status == RoomStatus.FINISHED && !room.lastStartFailureMessage.isNullOrBlank()) {
+            return markUserSeatConsumedInFinishedRoom(room, principal.id)
+                .map { updatedRoom ->
+                    JoinOnlineMatchResponse(
+                        room = updatedRoom.toSummary(),
+                        startFailureMessage = updatedRoom.lastStartFailureMessage,
+                    )
+                }
+        }
         if (room.status == RoomStatus.FINISHED || room.matchId == null && room.status != RoomStatus.STARTING &&
             room.status != RoomStatus.WAITING
         ) {
             return createWaitingRoom(principal, maxPlayers, level)
         }
-        return Mono.just(JoinOnlineMatchResponse(room = room.toSummary()))
+        return Mono.just(
+            JoinOnlineMatchResponse(
+                room = room.toSummary(),
+                startFailureMessage = room.lastStartFailureMessage,
+            ),
+        )
     }
 
     private fun respondForActiveRoom(
@@ -871,9 +992,24 @@ class OnlineMatchmakingService(
                 room.startAttemptId,
                 realReservations.size,
             )
-            return refundReservations(realReservations, room.id)
-                .then(finishLobbyRoom(room.copy(walletReservations = emptyList())))
-                .then()
+            return finishLobbyRoom(
+                room,
+                failureMessage = "Match start timed out. Any deducted entry fee has been refunded.",
+            ).then()
+        }
+
+        if (room.startFailureCount >= MAX_ONLINE_ROOM_START_RETRIES) {
+            log.warn(
+                "Closing hung online STARTING room after retry limit roomId={} roomCode={} startAttemptId={} failureCount={}",
+                room.id,
+                room.code,
+                room.startAttemptId,
+                room.startFailureCount,
+            )
+            return finishLobbyRoom(
+                room,
+                failureMessage = room.lastStartFailureMessage ?: "Unable to start match. Please try again.",
+            ).then()
         }
 
         log.warn(
@@ -883,26 +1019,28 @@ class OnlineMatchmakingService(
             room.startAttemptId,
         )
 
+        val retryAt = now.plusMillis(3_000L)
         return roomRepository.save(
             room.copy(
                 seats = normalizeSeatColors(humans),
                 status = RoomStatus.WAITING,
                 startAttemptId = null,
+                providerRoundId = null,
                 walletReservations = emptyList(),
-                waitingDeadlineAt = now,
-                ownedWaitingDeadlineAt = now,
+                waitingDeadlineAt = retryAt,
+                ownedWaitingDeadlineAt = retryAt,
+                startRetryAt = retryAt,
+                startFailureCount = room.startFailureCount + 1,
                 ownerInstanceId = instanceCoordinator.instanceId,
                 updatedAt = now,
             ),
-        ).flatMap { waiting ->
-            startPublicRoom(waiting.id)
-                .doOnError { error -> logStartFailure(waiting, error) }
-                .onErrorResume { Mono.empty() }
-                .then()
-        }
+        ).then()
     }
 
-    private fun finishLobbyRoom(room: RoomDocument): Mono<RoomDocument> {
+    private fun finishLobbyRoom(
+        room: RoomDocument,
+        failureMessage: String? = room.lastStartFailureMessage,
+    ): Mono<RoomDocument> {
         if (room.status == RoomStatus.FINISHED) {
             return Mono.just(room)
         }
@@ -910,18 +1048,29 @@ class OnlineMatchmakingService(
             return Mono.just(room)
         }
         val realReservations = room.walletReservations.filter { reservation -> !reservation.synthetic }
-        return refundReservations(realReservations, room.id)
-            .then(
+        return refundReservationsTrackingFailures(realReservations, room.id)
+            .flatMap { refundResult ->
+                if (refundResult.unrefunded.isNotEmpty()) {
+                    log.error(
+                        "Failed to refund {} reservation(s) while finishing roomId={} roomCode={}; retaining unrefunded records",
+                        refundResult.unrefunded.size,
+                        room.id,
+                        room.code,
+                    )
+                }
                 roomRepository.save(
                     room.copy(
                         status = RoomStatus.FINISHED,
                         startAttemptId = null,
+                        providerRoundId = null,
                         seats = normalizeSeatColors(room.seats.filter { !it.isBot && !it.isAbandoned }),
-                        walletReservations = emptyList(),
+                        walletReservations = refundResult.unrefunded,
+                        startRetryAt = null,
+                        lastStartFailureMessage = failureMessage ?: room.lastStartFailureMessage,
                         updatedAt = Instant.now(clock),
                     ),
-                ),
-            )
+                )
+            }
     }
 
     private fun settleAndMarkRoomFinished(room: RoomDocument, match: MatchDocument): Mono<RoomDocument> {
@@ -1038,6 +1187,18 @@ class OnlineMatchmakingService(
         }
     }
 
+    private class HandledStartFailureException(cause: Throwable) : RuntimeException(cause.message, cause)
+
+    private class PartialReservationFailureException(
+        val unrefundedReservations: List<WalletReservation>,
+        cause: Throwable,
+    ) : RuntimeException(cause.message, cause)
+
+    private data class RefundBatchResult(
+        val refunded: List<WalletReservation>,
+        val unrefunded: List<WalletReservation>,
+    )
+
     private fun reserveEntryFeesForSeats(
         realSeats: List<RoomSeat>,
         roomId: String,
@@ -1060,21 +1221,115 @@ class OnlineMatchmakingService(
             }
             .collectList()
             .onErrorResume { error ->
-                Flux.fromIterable(completed)
-                    .concatMap { reservation ->
-                        walletService.refundReservation(reservation, roomId).onErrorResume { Mono.empty() }
+                refundReservationsTrackingFailures(completed, roomId)
+                    .flatMap { refundResult ->
+                        Mono.error(PartialReservationFailureException(refundResult.unrefunded, error))
                     }
-                    .then(Mono.error(error))
             }
     }
 
     private fun refundReservations(reservations: List<WalletReservation>, roomId: String): Mono<Void> {
-        if (reservations.isEmpty()) return Mono.empty()
+        return refundReservationsTrackingFailures(reservations, roomId).then()
+    }
+
+    private fun refundReservationsTrackingFailures(
+        reservations: List<WalletReservation>,
+        roomId: String,
+    ): Mono<RefundBatchResult> {
+        if (reservations.isEmpty()) {
+            return Mono.just(RefundBatchResult(emptyList(), emptyList()))
+        }
+        val refunded = mutableListOf<WalletReservation>()
+        val unrefunded = mutableListOf<WalletReservation>()
         return Flux.fromIterable(reservations)
             .concatMap { reservation ->
-                walletService.refundReservation(reservation, roomId).onErrorResume { Mono.empty() }
+                walletService.refundReservation(reservation, roomId)
+                    .then(Mono.fromRunnable<Unit> { refunded.add(reservation) })
+                    .onErrorResume { error ->
+                        log.error(
+                            "Entry fee refund failed during lobby rollback roomId={} userId={} transactionId={} reason={}",
+                            roomId,
+                            reservation.userId,
+                            reservation.transactionId,
+                            error.message ?: error.javaClass.simpleName,
+                            error,
+                        )
+                        unrefunded.add(reservation)
+                        Mono.empty()
+                    }
             }
-            .then()
+            .then(Mono.fromCallable { RefundBatchResult(refunded.toList(), unrefunded.toList()) })
+    }
+
+    private fun consumeRecentFailedStartRoom(userId: String): Mono<RoomDocument> {
+        val cutoff = Instant.now(clock).minusSeconds(30)
+        val query = Query.query(
+            Criteria.where("mode").`is`(RoomMode.ONLINE_PUBLIC)
+                .and("status").`is`(RoomStatus.FINISHED)
+                .and("lastStartFailureMessage").`ne`(null)
+                .and("updatedAt").gte(cutoff)
+                .and("seats").elemMatch(
+                    Criteria.where("userId").`is`(userId)
+                        .and("isAbandoned").ne(true)
+                        .and("isBot").ne(true),
+                ),
+        )
+        return mongoTemplate.findAndModify(
+            query,
+            Update().set("seats.$.isAbandoned", true),
+            FindAndModifyOptions.options().returnNew(true),
+            RoomDocument::class.java,
+        )
+    }
+
+    private fun markUserSeatConsumedInFinishedRoom(room: RoomDocument, userId: String): Mono<RoomDocument> {
+        val query = Query.query(
+            Criteria.where("id").`is`(room.id)
+                .and("status").`is`(RoomStatus.FINISHED)
+                .and("seats").elemMatch(
+                    Criteria.where("userId").`is`(userId)
+                        .and("isAbandoned").ne(true)
+                        .and("isBot").ne(true),
+                ),
+        )
+        return mongoTemplate.findAndModify(
+            query,
+            Update().set("seats.$.isAbandoned", true),
+            FindAndModifyOptions.options().returnNew(true),
+            RoomDocument::class.java,
+        ).defaultIfEmpty(room)
+    }
+
+    private fun unwrapStartFailureCause(error: Throwable): Throwable {
+        var current: Throwable = error
+        while (current is HandledStartFailureException || current is PartialReservationFailureException) {
+            current = current.cause ?: break
+        }
+        return current
+    }
+
+    private fun unwrapFailureMessage(error: Throwable): String {
+        val cause = unwrapStartFailureCause(error)
+        return cause.message?.takeIf { it.isNotBlank() }
+            ?: "Unable to start match. Any deducted entry fee has been refunded."
+    }
+
+    private fun isRetryableStartFailure(error: Throwable?): Boolean {
+        val cause = error?.let(::unwrapStartFailureCause) ?: return false
+        if (cause is OptimisticLockingFailureException) {
+            return true
+        }
+        if (cause is DomainException) {
+            if (cause.message.contains("incomplete", ignoreCase = true) ||
+                cause.message.contains("expired", ignoreCase = true)
+            ) {
+                return false
+            }
+            return cause.status == HttpStatus.BAD_GATEWAY ||
+                cause.status == HttpStatus.GATEWAY_TIMEOUT ||
+                cause.status == HttpStatus.SERVICE_UNAVAILABLE
+        }
+        return false
     }
 
     private fun syntheticBotFees(botSeats: List<RoomSeat>, amount: Long): List<WalletReservation> {

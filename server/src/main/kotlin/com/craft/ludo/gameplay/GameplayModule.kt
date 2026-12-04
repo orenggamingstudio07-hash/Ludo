@@ -139,6 +139,9 @@ data class RoomDocument(
     val matchId: String? = null,
     /** Stable provider round id for this lobby room; reused across failed start retries. */
     val providerRoundId: String? = null,
+    val startRetryAt: Instant? = null,
+    val startFailureCount: Int = 0,
+    val lastStartFailureMessage: String? = null,
     @Version
     val version: Long? = null,
 )
@@ -248,6 +251,8 @@ data class RoomSummaryResponse(
     val hasBots: Boolean,
     val waitingDeadlineAt: Instant?,
     val matchId: String?,
+    val startRetryAt: Instant? = null,
+    val startFailureMessage: String? = null,
 )
 
 data class MatchSnapshotResponse(
@@ -472,6 +477,13 @@ internal fun isOnlineRoomWaitingDeadlineDue(room: RoomDocument, now: Instant): B
     return !now.isBefore(deadline)
 }
 
+internal const val MAX_ONLINE_ROOM_START_RETRIES = 1
+
+internal fun isOnlineRoomStartBackoffActive(room: RoomDocument, now: Instant): Boolean {
+    val retryAt = room.startRetryAt ?: return false
+    return now.isBefore(retryAt)
+}
+
 internal fun isOnlineWaitingRoomFull(room: RoomDocument): Boolean {
     return room.status == RoomStatus.WAITING &&
         room.mode == RoomMode.ONLINE_PUBLIC &&
@@ -485,7 +497,9 @@ internal fun shouldStartOnlineWaitingRoom(room: RoomDocument, now: Instant): Boo
     }
 
     return when (room.status) {
-        RoomStatus.WAITING -> isOnlineRoomWaitingDeadlineDue(room, now) || isOnlineWaitingRoomFull(room)
+        RoomStatus.WAITING ->
+            !isOnlineRoomStartBackoffActive(room, now) &&
+                (isOnlineRoomWaitingDeadlineDue(room, now) || isOnlineWaitingRoomFull(room))
         RoomStatus.STARTING -> isOnlineRoomStartingStale(room, now)
         else -> false
     }
@@ -676,6 +690,9 @@ internal fun RoomDocument.afterFinishedRound(now: Instant): RoomDocument {
         startAttemptId = null,
         waitingDeadlineAt = null,
         ownedWaitingDeadlineAt = null,
+        startRetryAt = null,
+        startFailureCount = 0,
+        lastStartFailureMessage = null,
         updatedAt = now,
     )
 }
@@ -782,6 +799,8 @@ internal fun RoomDocument.toSummary(): RoomSummaryResponse {
         hasBots = seats.any { it.isBot },
         waitingDeadlineAt = effectiveWaitingDeadlineAt(),
         matchId = matchId,
+        startRetryAt = startRetryAt,
+        startFailureMessage = lastStartFailureMessage,
     )
 }
 
@@ -1089,6 +1108,7 @@ private fun clientIp(request: ServerHttpRequest): String? {
 internal fun isSameSourceRealPlayerSeat(seat: RoomSeat, principal: SessionPrincipal): Boolean {
     if (seat.isBot || seat.isAbandoned) return false
     if (seat.userId == principal.id) return true
+    if (!operatorsCanShareSource(seat.operatorId, principal.operatorId)) return false
     val principalOperatorUserId = principal.operatorUserId.normalizedSource()
     val seatOperatorUserId = seat.operatorUserId.normalizedSource()
     return principalOperatorUserId != null &&
@@ -1099,6 +1119,7 @@ internal fun isSameSourceRealPlayerSeat(seat: RoomSeat, principal: SessionPrinci
 internal fun isSameSourceSeatPair(left: RoomSeat, right: RoomSeat): Boolean {
     if (left.isBot || right.isBot || left.isAbandoned || right.isAbandoned) return false
     if (left.userId == right.userId) return true
+    if (!operatorsCanShareSource(left.operatorId, right.operatorId)) return false
     val leftOperatorUserId = left.operatorUserId.normalizedSource()
     val rightOperatorUserId = right.operatorUserId.normalizedSource()
     return leftOperatorUserId != null &&
@@ -1106,10 +1127,17 @@ internal fun isSameSourceSeatPair(left: RoomSeat, right: RoomSeat): Boolean {
         leftOperatorUserId == rightOperatorUserId
 }
 
+private fun operatorsCanShareSource(leftOperatorId: String?, rightOperatorId: String?): Boolean {
+    val left = leftOperatorId.normalizedSource() ?: return true
+    val right = rightOperatorId.normalizedSource() ?: return true
+    return left == right
+}
+
 internal fun sameSourceReasonForSeat(seat: RoomSeat, principal: SessionPrincipal): String =
     when {
         seat.userId == principal.id -> "same_user_id"
-        seat.operatorUserId.normalizedSource() != null &&
+        operatorsCanShareSource(seat.operatorId, principal.operatorId) &&
+            seat.operatorUserId.normalizedSource() != null &&
             seat.operatorUserId.normalizedSource() == principal.operatorUserId.normalizedSource() -> "same_operator_user_id"
         else -> "unknown"
     }
@@ -1117,7 +1145,8 @@ internal fun sameSourceReasonForSeat(seat: RoomSeat, principal: SessionPrincipal
 internal fun sameSourceReasonForSeatPair(left: RoomSeat, right: RoomSeat): String =
     when {
         left.userId == right.userId -> "same_user_id"
-        left.operatorUserId.normalizedSource() != null &&
+        operatorsCanShareSource(left.operatorId, right.operatorId) &&
+            left.operatorUserId.normalizedSource() != null &&
             left.operatorUserId.normalizedSource() == right.operatorUserId.normalizedSource() -> "same_operator_user_id"
         else -> "unknown"
     }
@@ -2505,7 +2534,7 @@ class LobbyService(
                     val roomName = normalizeRequestedRoomName(request.roomName)
                     val entryFee = onlineEntryFee
                     val maxPlayers = normalizePrivateMaxPlayers(request.maxPlayers)
-                    walletService.requireSufficientBalance(principal.id, entryFee)
+                    walletService.requireSufficientBalance(principal.id, entryFee, principal.sessionToken)
                         .then(
                             Mono.defer {
                                 val room = RoomDocument(
@@ -2588,7 +2617,7 @@ class LobbyService(
 
                         rejectSameSourceRealPlayer(room.seats, principal, room.id, room.code)
 
-                        walletService.requireSufficientBalance(principal.id, room.entryFee)
+                        walletService.requireSufficientBalance(principal.id, room.entryFee, principal.sessionToken)
                             .then(
                                 Mono.defer {
                                     val now = Instant.now(clock)
@@ -2726,7 +2755,7 @@ class LobbyService(
 
                         Flux.fromIterable(seatsNeedingReservation)
                             .concatMap { seat ->
-                                walletService.requireSufficientBalance(seat.userId, savedPreparedRoom.entryFee)
+                                walletService.requireSufficientBalance(seat.userId, savedPreparedRoom.entryFee, seat.sessionToken)
                             }
                             .then(
                                 reserveEntryFeesForSeats(
