@@ -63,6 +63,7 @@ import reactor.core.Disposable
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.core.publisher.Sinks
+import reactor.core.scheduler.Schedulers
 import java.net.URI
 import java.time.Clock
 import java.time.Duration
@@ -1259,7 +1260,12 @@ class MatchRealtimeService(
 
     @PostConstruct
     fun startRedisSubscription() {
-        redisSubscription = redisTemplate.listenTo(ChannelTopic.of(redisChannel))
+        startRedisSubscription(Duration.ofSeconds(2))
+    }
+
+    internal fun startRedisSubscription(initialRetryBackoff: Duration) {
+        redisSubscription?.dispose()
+        redisSubscription = Flux.defer { redisTemplate.listenTo(ChannelTopic.of(redisChannel)) }
             .flatMap { message ->
                 decodeRedisMessage(message.message)?.let { decoded ->
                     Mono.just(decoded)
@@ -1272,11 +1278,17 @@ class MatchRealtimeService(
             .doOnError { error ->
                 log.warn("Realtime Redis subscription failed for channel '{}'. Retrying.", redisChannel, error)
             }
+            .subscribeOn(Schedulers.boundedElastic())
             .retryWhen(
-                Retry.backoff(Long.MAX_VALUE, Duration.ofSeconds(2))
+                Retry.backoff(Long.MAX_VALUE, initialRetryBackoff)
                     .maxBackoff(Duration.ofSeconds(30)),
             )
-            .subscribe()
+            .subscribe(
+                {},
+                { error ->
+                    log.error("Realtime Redis subscription stopped for channel '{}'.", redisChannel, error)
+                },
+            )
     }
 
     @PreDestroy
