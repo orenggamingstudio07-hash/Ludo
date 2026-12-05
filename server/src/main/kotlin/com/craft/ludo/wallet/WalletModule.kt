@@ -603,7 +603,7 @@ class WalletService(
                 }
 
                 val debitTransactionId = transactionId
-                val debitDescription = ludoDebitStatement(amount, debitTransactionId, roomId)
+                val debitDescription = ludoDebitStatement(amount, roundId, roomId)
                 log.info(
                     "Ludo operator entry fee debit requested userId={} operatorUserId={} operatorId={} roomId={} roundId={} amount={} transactionId={} description={}",
                     userId,
@@ -698,7 +698,7 @@ class WalletService(
                                             amount = amount,
                                             type = WalletTransactionType.ROOM_RESERVATION,
                                             referenceId = roomId,
-                                            description = ludoDebitStatement(amount, transactionId, roomId),
+                                            description = ludoDebitStatement(amount, roundId, roomId),
                                             idempotencyKey = reservationKey,
                                             transactionIdOverride = transactionId,
                                             roundId = roundId,
@@ -767,7 +767,7 @@ class WalletService(
                             operatorId = operatorSession.operatorId!!,
                             txnId = transaction.id,
                             amount = amount.toExternalAmount(),
-                            description = ludoDebitStatement(amount, transaction.id, roomId),
+                            description = ludoDebitStatement(amount, transaction.roundId ?: roomId, roomId),
                             ip = "0.0.0.0",
                             gameId = operatorSession.operatorGameId ?: operatorGatewayClient.gameId(),
                         )
