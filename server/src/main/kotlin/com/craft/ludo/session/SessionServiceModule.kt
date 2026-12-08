@@ -16,6 +16,7 @@ import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import java.math.BigDecimal
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 
 object SessionGameEvents {
@@ -144,7 +145,8 @@ class SessionLifecyclePublisher(
         entryFee: Long,
         sessionTokens: List<String>,
     ): Mono<Void> {
-        if (!providerGameSdkClient.isEnabled() || sessionTokens.isEmpty()) {
+        val distinctTokens = sessionTokens.distinct()
+        if (!providerGameSdkClient.isEnabled() || distinctTokens.isEmpty()) {
             return Mono.empty()
         }
 
@@ -158,8 +160,8 @@ class SessionLifecyclePublisher(
             "roomCode" to roomCode,
         )
 
-        return Flux.fromIterable(sessionTokens.distinct())
-            .concatMap { token ->
+        val publishFlow = Flux.fromIterable(distinctTokens)
+            .flatMap { token ->
                 publishOnce(
                     sessionToken = token,
                     event = SessionGameEvents.TABLE_CREATED,
@@ -168,8 +170,8 @@ class SessionLifecyclePublisher(
                 )
             }
             .then(
-                Flux.fromIterable(sessionTokens.distinct())
-                    .concatMap { token ->
+                Flux.fromIterable(distinctTokens)
+                    .flatMap { token ->
                         publishOnce(
                             sessionToken = token,
                             event = SessionGameEvents.ROUND_CREATED,
@@ -180,6 +182,24 @@ class SessionLifecyclePublisher(
                     }
                     .then(),
             )
+            .timeout(Duration.ofSeconds(2))
+            .onErrorResume { error ->
+                log.warn(
+                    "Timed out or failed publishing pre-start lifecycle events roomId={} matchId={} reason={}",
+                    roomId,
+                    matchId,
+                    error.message ?: error.javaClass.simpleName,
+                )
+                Mono.empty()
+            }
+
+        // Only block debit when the provider wallet SDK requires pre-created table/round events.
+        if (!providerGameSdkClient.hasWalletAccess()) {
+            publishFlow.subscribe({}, {})
+            return Mono.empty()
+        }
+
+        return publishFlow
     }
 
     fun publishRoundStarted(
@@ -189,7 +209,8 @@ class SessionLifecyclePublisher(
         roomCode: String,
         sessionTokens: List<String>,
     ): Mono<Void> {
-        if (!providerGameSdkClient.isEnabled() || sessionTokens.isEmpty()) {
+        val distinctTokens = sessionTokens.distinct()
+        if (!providerGameSdkClient.isEnabled() || distinctTokens.isEmpty()) {
             return Mono.empty()
         }
 
@@ -199,7 +220,7 @@ class SessionLifecyclePublisher(
             "roomCode" to roomCode,
         )
 
-        return Flux.fromIterable(sessionTokens.distinct())
+        return Flux.fromIterable(distinctTokens)
             .flatMap { token ->
                 publishOnce(
                     sessionToken = token,
@@ -210,6 +231,7 @@ class SessionLifecyclePublisher(
                 )
             }
             .then()
+            .timeout(Duration.ofSeconds(2), Mono.empty())
     }
 
     fun publishRoundFinishedForRoom(room: RoomDocument, match: MatchDocument): Mono<Void> {
@@ -268,6 +290,7 @@ class SessionLifecyclePublisher(
                 )
             }
             .then()
+            .timeout(Duration.ofSeconds(2), Mono.empty())
     }
 
     fun publishRoundCancelled(
@@ -293,6 +316,7 @@ class SessionLifecyclePublisher(
                 )
             }
             .then()
+            .timeout(Duration.ofSeconds(2), Mono.empty())
     }
 
     private fun providerSessionTokens(room: RoomDocument): List<String> =

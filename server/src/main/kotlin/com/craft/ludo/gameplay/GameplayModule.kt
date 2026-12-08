@@ -1374,6 +1374,7 @@ class MatchService(
     private val clock: Clock,
     appProperties: AppProperties,
     private val participationGate: GameParticipationGate? = null,
+    private val mongoTemplate: ReactiveMongoTemplate? = null,
 ) {
     private val log = LoggerFactory.getLogger(MatchService::class.java)
     private val turnTimeoutSeconds = appProperties.gameplay.turnTimeoutSeconds
@@ -1463,30 +1464,21 @@ class MatchService(
         )
 
         return (participationGate?.acquire(room, matchId) ?: Mono.empty())
-            .then(roomRepository.findById(room.id))
-            .flatMap { latestRoom ->
-                if (latestRoom.matchId != null && latestRoom.status == RoomStatus.ACTIVE) {
-                    return@flatMap matchRepository.findById(latestRoom.matchId)
-                        .switchIfEmpty(
-                            Mono.error(
-                                IllegalStateException(
-                                    "Active room ${latestRoom.id} is missing match ${latestRoom.matchId}",
-                                ),
-                            ),
-                        )
-                }
+            .then(
+                activateRoomForMatch(room, matchId, now)
+                    .flatMap { activation ->
+                        if (activation.alreadyActive) {
+                            return@flatMap matchRepository.findById(activation.room.matchId!!)
+                                .switchIfEmpty(
+                                    Mono.error(
+                                        IllegalStateException(
+                                            "Active room ${activation.room.id} is missing match ${activation.room.matchId}",
+                                        ),
+                                    ),
+                                )
+                        }
 
-                roomRepository.save(
-                    latestRoom.copy(
-                        status = RoomStatus.ACTIVE,
-                        matchId = matchId,
-                        seats = room.seats,
-                        walletReservations = room.walletReservations,
-                        startAttemptId = null,
-                        updatedAt = now,
-                    ),
-                )
-                    .flatMap { activeRoom ->
+                        val activeRoom = activation.room
                         matchRepository.save(match)
                             .onErrorResume { error ->
                                 log.error(
@@ -1518,8 +1510,8 @@ class MatchService(
 
                                 rollback.then(Mono.error(error))
                             }
-                    }
-            }
+                    },
+            )
             .flatMap { saved ->
                 log.info(
                     "Ludo match started roomId={} roomCode={} matchId={} players={} potAmount={} firstTurnUserId={}",
@@ -1551,6 +1543,100 @@ class MatchService(
                         .then(Mono.error(error))
                 }
             }
+    }
+
+    private data class RoomMatchActivation(
+        val room: RoomDocument,
+        val alreadyActive: Boolean,
+    )
+
+    private fun activateRoomForMatch(
+        room: RoomDocument,
+        matchId: String,
+        now: Instant,
+    ): Mono<RoomMatchActivation> {
+        if (mongoTemplate != null) {
+            val criteria = Criteria.where("id").`is`(room.id)
+                .and("matchId").`is`(null)
+            if (room.startAttemptId != null) {
+                criteria.and("status").`is`(RoomStatus.STARTING)
+                    .and("startAttemptId").`is`(room.startAttemptId)
+            } else {
+                criteria.and("status").ne(RoomStatus.FINISHED)
+            }
+            val update = Update()
+                .set("status", RoomStatus.ACTIVE)
+                .set("matchId", matchId)
+                .set("seats", room.seats)
+                .set("walletReservations", room.walletReservations)
+                .set("startAttemptId", null)
+                .set("updatedAt", now)
+            if (room.version != null) {
+                update.inc("version", 1L)
+            }
+
+            return mongoTemplate.findAndModify(
+                Query.query(criteria),
+                update,
+                FindAndModifyOptions.options().returnNew(true),
+                RoomDocument::class.java,
+            )
+                .map { activated -> RoomMatchActivation(activated, alreadyActive = false) }
+                .switchIfEmpty(
+                    roomRepository.findById(room.id)
+                        .switchIfEmpty(
+                            Mono.error(
+                                DomainException(
+                                    HttpStatus.CONFLICT,
+                                    "Room ${room.id} no longer exists.",
+                                ),
+                            ),
+                        )
+                        .flatMap { latestRoom ->
+                            if (latestRoom.matchId != null && latestRoom.status == RoomStatus.ACTIVE) {
+                                Mono.just(RoomMatchActivation(latestRoom, alreadyActive = true))
+                            } else {
+                                Mono.error(
+                                    DomainException(
+                                        HttpStatus.CONFLICT,
+                                        "Lobby state changed before match ${room.id} could start.",
+                                    ),
+                                )
+                            }
+                        },
+                )
+        }
+
+        return Mono.defer {
+            roomRepository.findById(room.id)
+                .switchIfEmpty(
+                    Mono.error(
+                        DomainException(
+                            HttpStatus.CONFLICT,
+                            "Room ${room.id} no longer exists.",
+                        ),
+                    ),
+                )
+                .flatMap { latestRoom ->
+                    if (latestRoom.matchId != null && latestRoom.status == RoomStatus.ACTIVE) {
+                        Mono.just(RoomMatchActivation(latestRoom, alreadyActive = true))
+                    } else {
+                        roomRepository.save(
+                            latestRoom.copy(
+                                status = RoomStatus.ACTIVE,
+                                matchId = matchId,
+                                seats = room.seats,
+                                walletReservations = room.walletReservations,
+                                startAttemptId = null,
+                                updatedAt = now,
+                            ),
+                        ).map { activated -> RoomMatchActivation(activated, alreadyActive = false) }
+                    }
+                }
+        }.retryWhen(
+            Retry.max(2)
+                .filter { it is OptimisticLockingFailureException },
+        )
     }
 
     fun getMatchForUser(matchId: String, userId: String): Mono<MatchDocument> {

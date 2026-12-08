@@ -19,9 +19,12 @@ import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
+import reactor.core.publisher.Sinks
+import reactor.util.retry.Retry
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Production public online matchmaking.
@@ -337,6 +340,9 @@ class OnlineMatchmakingService(
                         updatedAt = now,
                     ),
                 )
+                    .onErrorResume(OptimisticLockingFailureException::class.java) {
+                        roomRepository.findById(room.id).defaultIfEmpty(room)
+                    }
             }
             return Mono.just(room)
         }
@@ -349,6 +355,9 @@ class OnlineMatchmakingService(
                 updatedAt = now,
             ),
         )
+            .onErrorResume(OptimisticLockingFailureException::class.java) {
+                roomRepository.findById(room.id).defaultIfEmpty(room)
+            }
     }
 
     private fun joinExistingWaitingRoom(
@@ -404,6 +413,9 @@ class OnlineMatchmakingService(
                 } else {
                     Mono.just(JoinOnlineMatchResponse(room = saved.toSummary()))
                 }
+            }
+            .onErrorResume(OptimisticLockingFailureException::class.java) {
+                respondWithCurrentLobby(principal, maxPlayers, level)
             }
     }
 
@@ -572,8 +584,33 @@ class OnlineMatchmakingService(
                     }
                 }
 
-                continueAfterClaim(claimed, humans)
+                detachStartExecution(continueAfterClaim(claimed, humans))
             }
+    }
+
+    /**
+     * Keep an already-claimed start (debits, match creation, and refunds) running to completion
+     * even if the triggering HTTP request disconnects or is cancelled by the client.
+     */
+    private fun detachStartExecution(execution: Mono<RoomDocument>): Mono<RoomDocument> {
+        val sink = Sinks.one<RoomDocument>()
+        val completed = AtomicBoolean(false)
+        execution.subscribe(
+            { result ->
+                completed.set(true)
+                sink.tryEmitValue(result)
+            },
+            { error ->
+                completed.set(true)
+                sink.tryEmitError(error)
+            },
+            {
+                if (completed.compareAndSet(false, true)) {
+                    sink.tryEmitEmpty()
+                }
+            },
+        )
+        return sink.asMono()
     }
 
     private fun continueAfterClaim(
@@ -627,8 +664,9 @@ class OnlineMatchmakingService(
                     updatedAt = now,
                 )
                 // Persist fees on the STARTING room before match creation so hung-start
-                // recovery can refund if createStartedMatch never completes.
-                roomRepository.save(claimedWithFees)
+                // recovery can refund if createStartedMatch never completes. Guarded by
+                // startAttemptId so unrelated version bumps don't abort paid debits.
+                persistStartingReservations(claimed, allReservations, now)
                     .flatMap { roomWithFees ->
                         matchService.createStartedMatch(roomWithFees, matchId)
                             .then(roomRepository.findById(roomWithFees.id))
@@ -637,6 +675,10 @@ class OnlineMatchmakingService(
                         logStartFailure(claimedWithFees, error)
                         val cause = unwrapStartFailureCause(error)
                         rollbackStartingRoomToWaiting(claimedWithFees, failure = cause)
+                            .onErrorResume { rollbackError ->
+                                logStartFailure(claimedWithFees, rollbackError)
+                                Mono.empty()
+                            }
                             .then(Mono.error(HandledStartFailureException(cause)))
                     }
             }
@@ -650,8 +692,47 @@ class OnlineMatchmakingService(
                 rollbackStartingRoomToWaiting(
                     claimed.copy(walletReservations = unrefunded),
                     failure = cause,
-                ).then(Mono.error(cause))
+                )
+                    .onErrorResume { rollbackError ->
+                        logStartFailure(claimed, rollbackError)
+                        Mono.empty()
+                    }
+                    .then(Mono.error(cause))
             }
+    }
+
+    private fun persistStartingReservations(
+        claimed: RoomDocument,
+        reservations: List<WalletReservation>,
+        now: Instant,
+    ): Mono<RoomDocument> {
+        val criteria = Criteria.where("id").`is`(claimed.id)
+            .and("status").`is`(RoomStatus.STARTING)
+            .and("matchId").`is`(null)
+        if (claimed.startAttemptId != null) {
+            criteria.and("startAttemptId").`is`(claimed.startAttemptId)
+        }
+        val update = Update()
+            .set("walletReservations", reservations)
+            .set("updatedAt", now)
+        if (claimed.version != null) {
+            update.inc("version", 1L)
+        }
+
+        return mongoTemplate.findAndModify(
+            Query.query(criteria),
+            update,
+            FindAndModifyOptions.options().returnNew(true),
+            RoomDocument::class.java,
+        )
+            .switchIfEmpty(
+                Mono.error(
+                    DomainException(
+                        HttpStatus.CONFLICT,
+                        "Lobby state changed while reserving entry fees.",
+                    ),
+                ),
+            )
     }
 
     /**
@@ -701,9 +782,10 @@ class OnlineMatchmakingService(
                             room.code,
                         )
                     }
-                    roomRepository.save(
-                        room.copy(
-                            seats = humans,
+                    persistRolledBackRoom(room) { current ->
+                        current.copy(
+                            seats = normalizeSeatColors(current.seats.filter { seat -> !seat.isBot && !seat.isAbandoned })
+                                .ifEmpty { humans },
                             status = RoomStatus.FINISHED,
                             startAttemptId = null,
                             providerRoundId = null,
@@ -712,17 +794,18 @@ class OnlineMatchmakingService(
                             waitingDeadlineAt = null,
                             ownedWaitingDeadlineAt = null,
                             startRetryAt = null,
-                            startFailureCount = nextFailureCount,
+                            startFailureCount = maxOf(current.startFailureCount, nextFailureCount),
                             lastStartFailureMessage = failureMessage,
                             ownerInstanceId = instanceCoordinator.instanceId,
                             updatedAt = now,
-                        ),
-                    )
+                        )
+                    }
                 } else {
                     val retryAt = now.plusMillis(retryDelayMillis.coerceAtLeast(3_000L))
-                    roomRepository.save(
-                        room.copy(
-                            seats = humans,
+                    persistRolledBackRoom(room) { current ->
+                        current.copy(
+                            seats = normalizeSeatColors(current.seats.filter { seat -> !seat.isBot && !seat.isAbandoned })
+                                .ifEmpty { humans },
                             status = RoomStatus.WAITING,
                             startAttemptId = null,
                             providerRoundId = null,
@@ -731,14 +814,37 @@ class OnlineMatchmakingService(
                             waitingDeadlineAt = retryAt,
                             ownedWaitingDeadlineAt = retryAt,
                             startRetryAt = retryAt,
-                            startFailureCount = nextFailureCount,
+                            startFailureCount = maxOf(current.startFailureCount, nextFailureCount),
                             lastStartFailureMessage = null,
                             ownerInstanceId = instanceCoordinator.instanceId,
                             updatedAt = now,
-                        ),
-                    )
+                        )
+                    }
                 }
             }
+    }
+
+    private fun persistRolledBackRoom(
+        expected: RoomDocument,
+        transform: (RoomDocument) -> RoomDocument,
+    ): Mono<RoomDocument> {
+        return Mono.defer {
+            roomRepository.findById(expected.id)
+                .flatMap { current ->
+                    when {
+                        current.status == RoomStatus.ACTIVE && current.matchId != null -> Mono.just(current)
+                        current.status == RoomStatus.FINISHED -> Mono.just(current)
+                        expected.startAttemptId != null &&
+                            current.startAttemptId != null &&
+                            current.startAttemptId != expected.startAttemptId -> Mono.just(current)
+                        else -> roomRepository.save(transform(current))
+                    }
+                }
+                .switchIfEmpty(Mono.just(expected))
+        }.retryWhen(
+            Retry.max(2)
+                .filter { it is OptimisticLockingFailureException },
+        )
     }
 
     private fun claimWaitingToStarting(prepared: RoomDocument): Mono<RoomDocument> {
@@ -766,6 +872,9 @@ class OnlineMatchmakingService(
             .set("waitingDeadlineAt", null)
             .set("ownedWaitingDeadlineAt", null)
             .set("startRetryAt", null)
+        if (prepared.version != null) {
+            update.inc("version", 1L)
+        }
 
         return mongoTemplate.findAndModify(
             Query.query(criteria),
@@ -1276,7 +1385,7 @@ class OnlineMatchmakingService(
         )
         return mongoTemplate.findAndModify(
             query,
-            Update().set("seats.$.isAbandoned", true),
+            Update().set("seats.$.isAbandoned", true).inc("version", 1L),
             FindAndModifyOptions.options().returnNew(true),
             RoomDocument::class.java,
         )
@@ -1292,9 +1401,13 @@ class OnlineMatchmakingService(
                         .and("isBot").ne(true),
                 ),
         )
+        val update = Update().set("seats.$.isAbandoned", true)
+        if (room.version != null) {
+            update.inc("version", 1L)
+        }
         return mongoTemplate.findAndModify(
             query,
-            Update().set("seats.$.isAbandoned", true),
+            update,
             FindAndModifyOptions.options().returnNew(true),
             RoomDocument::class.java,
         ).defaultIfEmpty(room)

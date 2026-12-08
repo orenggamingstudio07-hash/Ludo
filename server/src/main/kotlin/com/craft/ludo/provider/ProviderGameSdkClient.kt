@@ -144,12 +144,11 @@ class ProviderGameSdkClient(
                 )
             }
             .doOnError { error ->
-                log.error(
+                log.warn(
                     "Provider SDK event publish failed event={} sessionToken={} reason={}",
                     event,
                     maskToken(normalizedToken),
                     error.message ?: error.javaClass.simpleName,
-                    error,
                 )
             }
             .onErrorResume { Mono.empty() }
