@@ -241,6 +241,7 @@ data class WalletReservation(
     val operatorId: String? = null,
     val ipAddress: String? = null,
     val gameId: Int? = null,
+    val roundId: String? = null,
 )
 
 internal fun calculateWinnerLedgerPayoutAmount(
@@ -671,6 +672,7 @@ class WalletService(
                                 operatorId = operatorId,
                                 ipAddress = ipAddress ?: "0.0.0.0",
                                 gameId = operatorSession.operatorGameId ?: operatorGatewayClient.gameId(),
+                                roundId = roundId,
                             ),
                         )
                     )
@@ -702,7 +704,7 @@ class WalletService(
                                             idempotencyKey = reservationKey,
                                             transactionIdOverride = transactionId,
                                             roundId = roundId,
-                                        ).thenReturn(WalletReservation(userId, transactionId, amount))
+                                        ).thenReturn(WalletReservation(userId, transactionId, amount, roundId = roundId))
                                     }
 
                                 transactionalOperator.transactional(workflow)
@@ -782,15 +784,17 @@ class WalletService(
                             operatorId = operatorSession.operatorId,
                             ipAddress = "0.0.0.0",
                             gameId = operatorSession.operatorGameId ?: operatorGatewayClient.gameId(),
+                            roundId = transaction.roundId ?: roomId,
                         )
                     }
-                    .defaultIfEmpty(WalletReservation(userId, transaction.id, amount))
+                    .defaultIfEmpty(WalletReservation(userId, transaction.id, amount, roundId = transaction.roundId ?: roomId))
             }
     }
 
     fun refundReservation(reservation: WalletReservation, roomId: String): Mono<Void> {
         val hasConfirmedExternalDebit = reservation.externalDebitTransactionId != null &&
             reservation.externalDebitConfirmed
+        val resolvedRoundId = reservation.roundId?.trim()?.takeIf { it.isNotEmpty() } ?: roomId
         val refundTxnId = "rfd_${reservation.transactionId}"
         val refundScope = "wallet:room-refund:${reservation.transactionId}"
         val refundKey = "refund"
@@ -808,18 +812,18 @@ class WalletService(
                                 reservation = reservation,
                                 amount = reservation.amount,
                                 txnId = refundTxnId,
-                                description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
-                                roundId = roomId,
+                                description = ludoCreditStatement(reservation.amount, resolvedRoundId, "refund", roomId),
+                                roundId = resolvedRoundId,
                             ).then(
                                 persistLedger(
                                     userId = reservation.userId,
                                     amount = reservation.amount,
                                     type = WalletTransactionType.ROOM_REFUND,
                                     referenceId = roomId,
-                                    description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
+                                    description = ludoCreditStatement(reservation.amount, resolvedRoundId, "refund", roomId),
                                     idempotencyKey = reservation.transactionId,
                                     transactionIdOverride = refundTxnId,
-                                    roundId = roomId,
+                                    roundId = resolvedRoundId,
                                 ),
                             )
                         } else {
@@ -842,10 +846,10 @@ class WalletService(
                                         amount = reservation.amount,
                                         type = WalletTransactionType.ROOM_REFUND,
                                         referenceId = roomId,
-                                        description = ludoCreditStatement(reservation.amount, roomId, "refund", roomId),
+                                        description = ludoCreditStatement(reservation.amount, resolvedRoundId, "refund", roomId),
                                         idempotencyKey = reservation.transactionId,
                                         transactionIdOverride = refundTxnId,
-                                        roundId = roomId,
+                                        roundId = resolvedRoundId,
                                     ),
                                 )
                             transactionalOperator.transactional(localWorkflow.then())
@@ -1471,6 +1475,7 @@ class WalletService(
             txnId = newId("txn"),
             description = ludoCreditStatement(winnerPayoutAmount, matchId, "winner payout"),
             roundId = matchId,
+            betAmount = winnerReservation.amount.takeIf { it > 0L },
         )
     }
 
@@ -1480,6 +1485,7 @@ class WalletService(
         txnId: String,
         description: String,
         roundId: String? = null,
+        betAmount: Long? = null,
     ): Mono<Void> {
         val debitTransactionId = reservation.externalDebitTransactionId ?: return Mono.empty()
         if (!reservation.externalDebitConfirmed) return Mono.empty()
@@ -1500,6 +1506,7 @@ class WalletService(
                 operatorId = operatorId,
                 token = operatorToken,
                 round_id = roundId,
+                bet_amount = betAmount?.toExternalAmount()?.toPlainString(),
             ),
         )
     }

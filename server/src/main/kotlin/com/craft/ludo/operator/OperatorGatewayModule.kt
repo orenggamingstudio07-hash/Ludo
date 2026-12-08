@@ -56,8 +56,10 @@ data class OperatorCreditQueueMessage(
     val ip: String,
     val operatorId: String,
     val token: String,
-    /** Match or room id included in HTTP credit requests. */
+    /** Match or room id included in HTTP credit requests (`roundid` on 2052). */
     val round_id: String? = null,
+    /** Original entry-fee stake for the round, forwarded as `bet` on win payout credit-transfers. */
+    val bet_amount: String? = null,
 )
 
 data class OperatorGatewayLogEvent(
@@ -369,10 +371,24 @@ class OperatorGatewayClient(
             .setScale(0, RoundingMode.HALF_UP)
             .longValueExact()
         val isRefund = message.description.contains("refund", ignoreCase = true)
-        // Per Game Developer Guide:
-        // - refund (ttype 2): bet = refunded amount, win = 0
-        // - win-only payout (bet: 0, win > 0, ttype 1): use game_type = "bonus" (spin expects bet > 0)
-        val gameType = if (isRefund) OperationsGameTypes.REFUND else OperationsGameTypes.BONUS
+        val betAmount = if (isRefund) {
+            creditAmount
+        } else {
+            message.bet_amount?.toBigDecimalOrNull()
+                ?.setScale(0, RoundingMode.HALF_UP)
+                ?.longValueExact()
+                ?.coerceAtLeast(0L)
+                ?: 0L
+        }
+        val winAmount = if (isRefund) 0L else creditAmount
+        // Refund (ttype 2): bet = refunded amount, win = 0, game_type = "refund".
+        // Win settlement (ttype 1): send bet (stake), win (payout), and roundid (matchId);
+        // use "spin" when bet > 0 and fall back to "bonus" only when bet == 0.
+        val gameType = when {
+            isRefund -> OperationsGameTypes.REFUND
+            betAmount > 0L -> OperationsGameTypes.SPIN
+            else -> OperationsGameTypes.BONUS
+        }
 
         operatorGatewayLogStream.publish(
             OperatorGatewayLogEvent(
@@ -394,14 +410,12 @@ class OperatorGatewayClient(
             ),
         )
 
-        // Refund (ttype 2): bet = refunded stake, win = 0, unique refund tranid.
-        // Win settlement (ttype 1): bet = 0, win = payout amount, partner_code + user_id included for late wins.
         return operationsWalletClient.creditTransfer(
             token = message.token,
             partnerCode = message.operatorId,
             gid = message.game_id,
-            bet = if (isRefund) creditAmount else 0L,
-            win = if (isRefund) 0L else creditAmount,
+            bet = betAmount,
+            win = winAmount,
             gameType = gameType,
             tranid = message.txn_id,
             ttype = if (isRefund) 2 else 1,

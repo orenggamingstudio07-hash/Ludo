@@ -43,7 +43,8 @@ private val SESSION_EXPIRED_ERROR_CODES = setOf("ERR-0011", "ERR-0012", "ERR-001
  *
  * Implements the Game Developer Guide failure & recovery playbook:
  * - Retries network timeout / 502 / ERR-0020 / ERR-0021 with the exact same `tranid`.
- * - Sends `game_type: "refund"`, `ttype: 2`, `bet: amount`, `win: 0` with a unique refund `tranid`.
+ * - Sends `game_type: "refund"`, `ttype: 2`, `bet: amount`, `win: 0` with a unique refund `tranid` and `roundid`.
+ * - Sends `roundid`, `bet` (stake), and `win` (payout) on credit-transfer settlement.
  * - Sends `partner_code` and `user_id` alongside `token` so late wins settle after session close.
  * - Surfaces `ERR-0011` / `ERR-0012` / `ERR-0013` as HTTP 401 so clients halt wagering and exit to `close_url`.
  * - Does NOT retry HTTP 400 / business refusals (e.g. insufficient balance).
@@ -144,11 +145,11 @@ class OperationsWalletClient(
             put("game_type", gameType)
             put("ttype", ttype)
             put("tranid", tranid)
-            roundId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("round_id", it) }
+            roundId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("roundid", it) }
         }
 
         log.info(
-            "Operations wallet credit-transfer (2052) requested partnerCode={} gid={} bet={} win={} gameType={} ttype={} tranid={} roundId={} token={}",
+            "Operations wallet credit-transfer (2052) requested partnerCode={} gid={} bet={} win={} gameType={} ttype={} tranid={} roundid={} token={}",
             normalizedPartner,
             normalizedGid,
             bet,
@@ -163,7 +164,7 @@ class OperationsWalletClient(
         return postInternal(OperationsWalletPaths.CREDIT_TRANSFER, body, tranid = tranid)
             .doOnSuccess { responseBody ->
                 log.info(
-                    "Operations wallet credit-transfer (2052) accepted partnerCode={} gid={} bet={} win={} gameType={} ttype={} tranid={} response={}",
+                    "Operations wallet credit-transfer (2052) accepted partnerCode={} gid={} bet={} win={} gameType={} ttype={} tranid={} roundid={} response={}",
                     normalizedPartner,
                     normalizedGid,
                     bet,
@@ -171,6 +172,7 @@ class OperationsWalletClient(
                     gameType,
                     ttype,
                     tranid,
+                    roundId,
                     responseBody,
                 )
             }
