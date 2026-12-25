@@ -30,22 +30,44 @@ function listFromEnv(name, defaultValue = "") {
   )];
 }
 
+function databaseNameFromUri(uri) {
+  const withoutQuery = String(uri || "").split("?")[0];
+  const afterScheme = withoutQuery.replace(/^mongodb(?:\+srv)?:\/\//i, "");
+  const atIndex = afterScheme.lastIndexOf("@");
+  const hostAndPath = atIndex >= 0 ? afterScheme.slice(atIndex + 1) : afterScheme;
+  const slashIndex = hostAndPath.indexOf("/");
+  if (slashIndex === -1) {
+    return "";
+  }
+  return hostAndPath.slice(slashIndex + 1).trim();
+}
+
 const mongodbUri = process.env.MONGODB_URI?.trim();
 
 if (!mongodbUri) {
   throw new Error("MONGODB_URI is required.");
 }
 
+const mongodbDatabase =
+  process.env.MONGODB_DATABASE?.trim() ||
+  databaseNameFromUri(mongodbUri) ||
+  "Ludo";
+
 const config = Object.freeze({
   port: integerFromEnv("PORT", 8083, { min: 1, max: 65_535 }),
   mongodbUri,
-  mongodbDatabase: process.env.MONGODB_DATABASE?.trim() || "Ludo",
+  mongodbDatabase,
   walletCurrency: process.env.APP_WALLET_CURRENCY?.trim().toUpperCase() || "INR",
   houseUserId: process.env.APP_WALLET_HOUSE_USER_ID?.trim() || "house",
   platformFeePerPlayer: integerFromEnv(
     "APP_WALLET_PLATFORM_FEE_PER_PLAYER",
     10,
     { min: 0, max: 1_000_000 },
+  ),
+  platformFeePercent: integerFromEnv(
+    "APP_WALLET_PLATFORM_FEE_PERCENT",
+    10,
+    { min: 0, max: 100 },
   ),
   payoutRakeBasisPoints: integerFromEnv(
     "APP_WALLET_PAYOUT_RAKE_BASIS_POINTS",

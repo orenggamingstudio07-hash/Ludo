@@ -109,11 +109,13 @@ export function DashboardPage({
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3">
             <QuickStat
-              label="Fee / seat"
+              label="Platform fee"
               value={
-                summary?.platformFeePerPlayer != null
-                  ? formatAmount(summary.platformFeePerPlayer, summary.currency)
-                  : "—"
+                summary?.platformFeePercent != null
+                  ? `${summary.platformFeePercent}%`
+                  : summary?.platformFeePerPlayer != null
+                    ? formatAmount(summary.platformFeePerPlayer, summary.currency)
+                    : "—"
               }
             />
             <QuickStat label="Currency" value={summary?.currency || "INR"} />

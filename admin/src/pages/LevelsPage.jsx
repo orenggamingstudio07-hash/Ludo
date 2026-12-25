@@ -12,10 +12,12 @@ const LEVEL_GRADIENTS = [
   "linear-gradient(135deg, #9a7d0a 0%, #d4b029 100%)",
 ];
 
-function computeAutoPrizePool(entryFee, players, platformFeePerPlayer) {
+function computeAutoPrizePool(entryFee, players, platformFeePercent = 10) {
   const fee = Number(entryFee);
   if (!Number.isFinite(fee) || fee <= 0) return 0;
-  return Math.max(0, fee * players - platformFeePerPlayer * players);
+  const pct = Math.min(100, Math.max(0, Number(platformFeePercent) || 0));
+  const pot = fee * players;
+  return Math.max(0, pot - Math.round((pot * pct) / 100));
 }
 
 function parseOptionalPrizePool(raw) {
@@ -75,7 +77,7 @@ function toPayload(levelsList) {
 
 export const LevelsPage = forwardRef(function LevelsPage({ currency = "INR" }, ref) {
   const [levels, setLevels] = useState([]);
-  const [platformFee, setPlatformFee] = useState(10);
+  const [platformFeePercent, setPlatformFeePercent] = useState(10);
   const [updatedAt, setUpdatedAt] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -108,7 +110,7 @@ export const LevelsPage = forwardRef(function LevelsPage({ currency = "INR" }, r
       enabled: lvl.enabled !== false,
     }));
     setLevels(normalized);
-    setPlatformFee(settings.platformFeePerPlayer ?? 10);
+    setPlatformFeePercent(settings.platformFeePercent ?? 10);
     setUpdatedAt(settings.updatedAt || null);
   }, []);
 
@@ -275,8 +277,8 @@ export const LevelsPage = forwardRef(function LevelsPage({ currency = "INR" }, r
     );
   }
 
-  const autoNew2p = computeAutoPrizePool(newEntryFee, 2, platformFee);
-  const autoNew4p = computeAutoPrizePool(newEntryFee, 4, platformFee);
+  const autoNew2p = computeAutoPrizePool(newEntryFee, 2, platformFeePercent);
+  const autoNew4p = computeAutoPrizePool(newEntryFee, 4, platformFeePercent);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 animate-fade-up">
@@ -291,11 +293,12 @@ export const LevelsPage = forwardRef(function LevelsPage({ currency = "INR" }, r
           </h2>
           <p className="mt-1.5 text-sm text-[var(--color-muted)]">
             Click <strong>Edit</strong> on any level to change its name, entry fee, 2-Player or
-            4-Player prize pool, and mode availability. Blank prize pools auto-calculate using the{" "}
+            4-Player prize pool, and mode availability. Blank prize pools auto-calculate by
+            deducting a{" "}
             <strong className="text-[var(--color-ink)]">
-              {formatAmount(platformFee, currency)}
+              {platformFeePercent}%
             </strong>{" "}
-            per-seat platform fee.
+            platform fee from the pot (e.g. ₹100 × 2 → ₹180; ₹1,000 × 2 → ₹1,800).
           </p>
         </div>
 
@@ -436,12 +439,12 @@ export const LevelsPage = forwardRef(function LevelsPage({ currency = "INR" }, r
           const auto2p = computeAutoPrizePool(
             isEditing ? editDraft.entryFee : level.entryFee,
             2,
-            platformFee,
+            platformFeePercent,
           );
           const auto4p = computeAutoPrizePool(
             isEditing ? editDraft.entryFee : level.entryFee,
             4,
-            platformFee,
+            platformFeePercent,
           );
           const effective2p = level.prizePool2p !== "" ? Number(level.prizePool2p) : auto2p;
           const effective4p = level.prizePool4p !== "" ? Number(level.prizePool4p) : auto4p;

@@ -116,8 +116,11 @@ data class GameLevelConfig(
 data class ResolvedPlatformSettings(
     val currency: String,
     val platformFeePerPlayer: Long,
+    val platformFeePercent: Long = DEFAULT_PLATFORM_FEE_PERCENT,
     val gameLevels: List<GameLevelConfig>,
 )
+
+const val DEFAULT_PLATFORM_FEE_PERCENT = 10L
 
 val DEFAULT_GAME_LEVELS: List<GameLevelConfig> = listOf(
     GameLevelConfig(id = "level_1", name = "LEVEL 1", entryFee = 100, playerModes = listOf(2, 4), enabled = true, sortOrder = 1),
@@ -132,20 +135,20 @@ val DEFAULT_GAME_LEVELS: List<GameLevelConfig> = listOf(
 fun calculateLevelPrizePool(
     entryFee: Long,
     maxPlayers: Int,
-    platformFeePerPlayer: Long,
+    platformFeePercent: Long = DEFAULT_PLATFORM_FEE_PERCENT,
 ): Long {
     val safeEntry = entryFee.coerceAtLeast(0L)
     val safePlayers = maxPlayers.coerceAtLeast(0)
-    val safeFee = platformFeePerPlayer.coerceAtLeast(0L)
+    val safePercent = platformFeePercent.coerceIn(0L, 100L)
     val grossPot = safeEntry * safePlayers
-    val totalFee = safeFee * safePlayers
+    val totalFee = ((grossPot * safePercent) + 50L) / 100L
     return (grossPot - totalFee).coerceAtLeast(0L)
 }
 
 fun resolveLevelPrizePool(
     level: GameLevelConfig,
     maxPlayers: Int,
-    platformFeePerPlayer: Long,
+    platformFeePercent: Long = DEFAULT_PLATFORM_FEE_PERCENT,
 ): Long {
     val custom = when (maxPlayers) {
         2 -> level.prizePool2p
@@ -155,7 +158,7 @@ fun resolveLevelPrizePool(
     if (custom != null && custom >= 0L) {
         return custom
     }
-    return calculateLevelPrizePool(level.entryFee, maxPlayers, platformFeePerPlayer)
+    return calculateLevelPrizePool(level.entryFee, maxPlayers, platformFeePercent)
 }
 
 fun normalizeGameLevels(levels: List<GameLevelConfig>?): List<GameLevelConfig> {
@@ -188,9 +191,13 @@ data class PlatformSettingsDocument(
     @Id
     val id: String = GLOBAL_PLATFORM_SETTINGS_ID,
     val platformFeePerPlayer: Long = 10,
+    val platformFeePercent: Long? = null,
     val gameLevels: List<GameLevelConfig>? = null,
     val updatedAt: Instant = Instant.EPOCH,
-)
+) {
+    fun effectiveFeePercent(defaultPercent: Long = DEFAULT_PLATFORM_FEE_PERCENT): Long =
+        (platformFeePercent ?: defaultPercent).coerceIn(0L, 100L)
+}
 
 const val GLOBAL_PLATFORM_SETTINGS_ID = "global"
 
@@ -247,10 +254,10 @@ data class WalletReservation(
 internal fun calculateWinnerLedgerPayoutAmount(
     winnerUserId: String,
     paidReservations: List<WalletReservation>,
-    platformFeePerPlayer: Long,
+    platformFeePercent: Long,
 ): Long {
     val potAmount = paidReservations.sumOf { it.amount }
-    val rakeAmount = calculateFlatPlatformFeeAmount(paidReservations, platformFeePerPlayer)
+    val rakeAmount = calculatePlatformFeeAmount(paidReservations, platformFeePercent)
     val winnerPayoutAmount = potAmount - rakeAmount
     val winnerReservation = paidReservations.lastOrNull { it.userId == winnerUserId }
     val winnerUsesOperatorWallet = winnerReservation?.operatorUserId != null ||
@@ -268,22 +275,24 @@ internal fun calculateWinnerLedgerPayoutAmount(
     }
 }
 
-internal fun calculateFlatPlatformFeeAmount(
+internal fun calculatePlatformFeeAmount(
     reservations: List<WalletReservation>,
-    platformFeePerPlayer: Long,
+    platformFeePercent: Long,
 ): Long {
-    if (platformFeePerPlayer <= 0) {
+    val safePercent = platformFeePercent.coerceIn(0L, 100L)
+    if (safePercent <= 0) {
         return 0L
     }
 
-    val paidReservations = reservations.filter { it.amount > 0 }
-    if (paidReservations.isEmpty()) {
+    val potAmount = reservations
+        .filter { it.amount > 0 }
+        .sumOf { it.amount }
+    if (potAmount <= 0L) {
         return 0L
     }
 
-    // Fee applies to every seat in the pot, including synthetic bot entries.
-    val requestedFee = platformFeePerPlayer * paidReservations.size
-    val potAmount = paidReservations.sumOf { it.amount }
+    // Percentage cut applies across every seat in the pot, including synthetic bot entries.
+    val requestedFee = ((potAmount * safePercent) + 50L) / 100L
 
     return minOf(requestedFee, potAmount)
 }
@@ -323,6 +332,7 @@ class WalletService(
     private val walletCurrency = appProperties.wallet.currency.trim().uppercase()
     private val guestStartingBalance = appProperties.wallet.guestStartingBalance
     private val defaultPlatformFeePerPlayer = appProperties.wallet.platformFeePerPlayer
+    private val defaultPlatformFeePercent = appProperties.wallet.platformFeePercent.coerceIn(0L, 100L)
     private val houseUserId = appProperties.wallet.houseUserId.trim()
 
     init {
@@ -878,8 +888,8 @@ class WalletService(
         roomId: String? = null,
         prizePoolOverride: Long? = null,
     ): Mono<Void> {
-        return resolvePlatformFeePerPlayer().flatMap { platformFeePerPlayer ->
-            payoutWinnerWithFee(matchId, winnerUserId, reservations, platformFeePerPlayer, roomId, prizePoolOverride)
+        return resolvePlatformFeePercent().flatMap { platformFeePercent ->
+            payoutWinnerWithFee(matchId, winnerUserId, reservations, platformFeePercent, roomId, prizePoolOverride)
         }
     }
 
@@ -889,12 +899,19 @@ class WalletService(
             .defaultIfEmpty(defaultPlatformFeePerPlayer.coerceAtLeast(0))
     }
 
+    fun resolvePlatformFeePercent(): Mono<Long> {
+        return mongoTemplate.findById(GLOBAL_PLATFORM_SETTINGS_ID, PlatformSettingsDocument::class.java)
+            .map { settings -> settings.effectiveFeePercent(defaultPlatformFeePercent) }
+            .defaultIfEmpty(defaultPlatformFeePercent)
+    }
+
     fun resolvePlatformSettings(): Mono<ResolvedPlatformSettings> {
         return mongoTemplate.findById(GLOBAL_PLATFORM_SETTINGS_ID, PlatformSettingsDocument::class.java)
             .map { settings ->
                 ResolvedPlatformSettings(
                     currency = walletCurrency,
                     platformFeePerPlayer = settings.platformFeePerPlayer.coerceAtLeast(0),
+                    platformFeePercent = settings.effectiveFeePercent(defaultPlatformFeePercent),
                     gameLevels = normalizeGameLevels(settings.gameLevels),
                 )
             }
@@ -902,6 +919,7 @@ class WalletService(
                 ResolvedPlatformSettings(
                     currency = walletCurrency,
                     platformFeePerPlayer = defaultPlatformFeePerPlayer.coerceAtLeast(0),
+                    platformFeePercent = defaultPlatformFeePercent,
                     gameLevels = DEFAULT_GAME_LEVELS,
                 ),
             )
@@ -911,7 +929,7 @@ class WalletService(
         matchId: String,
         winnerUserId: String,
         reservations: List<WalletReservation>,
-        platformFeePerPlayer: Long,
+        platformFeePercent: Long,
         roomId: String? = null,
         prizePoolOverride: Long? = null,
     ): Mono<Void> {
@@ -932,7 +950,7 @@ class WalletService(
         val rakeAmount = when {
             isHouseWinner -> 0L
             validOverride != null -> (potAmount - validOverride).coerceAtLeast(0L)
-            else -> calculateFlatPlatformFeeAmount(paidReservations, platformFeePerPlayer)
+            else -> calculatePlatformFeeAmount(paidReservations, platformFeePercent)
         }
         val winnerUsesOperatorWallet = winnerReservation?.operatorUserId != null ||
             winnerReservation?.operatorToken != null ||
@@ -945,15 +963,15 @@ class WalletService(
             else -> calculateWinnerLedgerPayoutAmount(
                 winnerUserId = winnerUserId,
                 paidReservations = paidReservations,
-                platformFeePerPlayer = platformFeePerPlayer,
+                platformFeePercent = platformFeePercent,
             )
         }
         log.info(
-            "Ludo wallet settlement requested matchId={} winnerUserId={} houseWinner={} platformFeePerPlayer={} rakeAmount={} reservations={} realReservations={} confirmedExternalReservations={} potAmount={} confirmedExternalPotAmount={} winnerUsesOperatorWallet={} winnerHasConfirmedExternalDebit={} payoutAmount={}",
+            "Ludo wallet settlement requested matchId={} winnerUserId={} houseWinner={} platformFeePercent={} rakeAmount={} reservations={} realReservations={} confirmedExternalReservations={} potAmount={} confirmedExternalPotAmount={} winnerUsesOperatorWallet={} winnerHasConfirmedExternalDebit={} payoutAmount={}",
             matchId,
             winnerUserId,
             isHouseWinner,
-            platformFeePerPlayer,
+            platformFeePercent,
             rakeAmount,
             paidReservations.size,
             realPaidReservations.size,

@@ -19,12 +19,14 @@ class GameLevelMatchmakingTests {
     }
 
     @Test
-    fun `prize pool deducts platform fee per seat for both 2p and 4p`() {
-        assertEquals(180L, calculateLevelPrizePool(entryFee = 100L, maxPlayers = 2, platformFeePerPlayer = 10L))
-        assertEquals(360L, calculateLevelPrizePool(entryFee = 100L, maxPlayers = 4, platformFeePerPlayer = 10L))
-        assertEquals(980L, calculateLevelPrizePool(entryFee = 500L, maxPlayers = 2, platformFeePerPlayer = 10L))
-        assertEquals(1960L, calculateLevelPrizePool(entryFee = 500L, maxPlayers = 4, platformFeePerPlayer = 10L))
-        assertEquals(0L, calculateLevelPrizePool(entryFee = 5L, maxPlayers = 2, platformFeePerPlayer = 10L))
+    fun `prize pool deducts percentage fee from entry pot for both 2p and 4p`() {
+        assertEquals(180L, calculateLevelPrizePool(entryFee = 100L, maxPlayers = 2, platformFeePercent = 10L))
+        assertEquals(360L, calculateLevelPrizePool(entryFee = 100L, maxPlayers = 4, platformFeePercent = 10L))
+        assertEquals(900L, calculateLevelPrizePool(entryFee = 500L, maxPlayers = 2, platformFeePercent = 10L))
+        assertEquals(1800L, calculateLevelPrizePool(entryFee = 500L, maxPlayers = 4, platformFeePercent = 10L))
+        assertEquals(1800L, calculateLevelPrizePool(entryFee = 1000L, maxPlayers = 2, platformFeePercent = 10L))
+        assertEquals(3600L, calculateLevelPrizePool(entryFee = 1000L, maxPlayers = 4, platformFeePercent = 10L))
+        assertEquals(9L, calculateLevelPrizePool(entryFee = 5L, maxPlayers = 2, platformFeePercent = 10L))
     }
 
     @Test
@@ -42,7 +44,7 @@ class GameLevelMatchmakingTests {
     }
 
     @Test
-    fun `resolveLevelPrizePool prefers admin custom prize pool and falls back to auto calculation`() {
+    fun `resolveLevelPrizePool prefers admin custom prize pool and falls back to 10 percent cut`() {
         val customLevel = GameLevelConfig(
             id = "level_1",
             name = "LEVEL 1",
@@ -50,17 +52,17 @@ class GameLevelMatchmakingTests {
             prizePool2p = 190L,
             prizePool4p = 380L,
         )
-        assertEquals(190L, resolveLevelPrizePool(customLevel, maxPlayers = 2, platformFeePerPlayer = 10L))
-        assertEquals(380L, resolveLevelPrizePool(customLevel, maxPlayers = 4, platformFeePerPlayer = 10L))
+        assertEquals(190L, resolveLevelPrizePool(customLevel, maxPlayers = 2, platformFeePercent = 10L))
+        assertEquals(380L, resolveLevelPrizePool(customLevel, maxPlayers = 4, platformFeePercent = 10L))
 
         val autoLevel = GameLevelConfig(
             id = "level_2",
             name = "LEVEL 2",
-            entryFee = 200L,
+            entryFee = 1000L,
             prizePool2p = null,
             prizePool4p = null,
         )
-        assertEquals(380L, resolveLevelPrizePool(autoLevel, maxPlayers = 2, platformFeePerPlayer = 10L))
-        assertEquals(760L, resolveLevelPrizePool(autoLevel, maxPlayers = 4, platformFeePerPlayer = 10L))
+        assertEquals(1800L, resolveLevelPrizePool(autoLevel, maxPlayers = 2, platformFeePercent = 10L))
+        assertEquals(3600L, resolveLevelPrizePool(autoLevel, maxPlayers = 4, platformFeePercent = 10L))
     }
 }

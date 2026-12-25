@@ -75,6 +75,7 @@ data class WalletProperties(
     val guestStartingBalance: Long = 100_000,
     val payoutRakeBasisPoints: Int = 0,
     val platformFeePerPlayer: Long = 10,
+    val platformFeePercent: Long = 10,
     val houseUserId: String = "house",
 )
 

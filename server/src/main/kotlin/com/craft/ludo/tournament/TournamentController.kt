@@ -58,23 +58,23 @@ class TournamentRewardsController(private val service: TournamentService, privat
 @RestController
 @RequestMapping("/api/admin/tournaments")
 class TournamentAdminController(private val service: TournamentService, private val auth: TournamentAdminAuth, private val store: TournamentStore, private val bracket: TournamentBracketService) {
-    @GetMapping fun list(@RequestHeader("Authorization") token: String) = auth.requireAdmin(token).flatMapMany { service.list(true) }
-    @GetMapping("/{id}") fun details(@PathVariable id: String, @RequestHeader("Authorization") token: String) = auth.requireAdmin(token).flatMap { service.get(id) }
-    @PostMapping fun create(@RequestHeader("Authorization") token: String, @RequestBody config: TournamentConfig) = auth.requireAdmin(token).flatMap { service.create(config, it) }
-    @PutMapping("/{id}") fun update(@PathVariable id: String, @RequestHeader("Authorization") token: String, @RequestBody config: TournamentConfig) = auth.requireAdmin(token).flatMap { service.update(id, config, it) }
-    @DeleteMapping("/{id}") fun delete(@PathVariable id: String, @RequestHeader("Authorization") token: String) = auth.requireAdmin(token).flatMap { service.delete(id, it) }
-    @PostMapping("/preview") fun preview(@RequestHeader("Authorization") token: String, @RequestBody config: TournamentConfig) = auth.requireAdmin(token).map { service.validate(config); bracket.preview(config.maxParticipants, config.gameFormat, config.qualifiersPerRound) }
-    @PostMapping("/{id}/publish") fun publish(@PathVariable id: String, @RequestHeader("Authorization") token: String) = auth.requireAdmin(token).flatMap { service.publish(id, it) }
-    @PostMapping("/{id}/start") fun start(@PathVariable id: String, @RequestHeader("Authorization") token: String) = auth.requireAdmin(token).flatMap { service.start(id, it) }
-    @PostMapping("/{id}/cancel") fun cancel(@PathVariable id: String, @RequestHeader("Authorization") token: String, @RequestBody action: TournamentAdminAction) = auth.requireAdmin(token).flatMap { service.cancel(id, it, action.reason) }
-    @PostMapping("/{id}/{action:disqualify|restart-match|resolve-match|force-complete}") fun intervene(@PathVariable id: String, @PathVariable action: String, @RequestHeader("Authorization") token: String, @RequestBody request: TournamentAdminAction) = auth.requireAdmin(token).flatMap { service.intervene(id, it, action, request) }
-    @GetMapping("/{id}/analytics") fun analytics(@PathVariable id: String, @RequestHeader("Authorization") token: String) = auth.requireAdmin(token).flatMap { service.get(id) }.map { t -> mapOf(
+    @GetMapping fun list(@RequestHeader("Authorization", required = false) token: String? = null) = auth.requireAdmin(token.orEmpty()).flatMapMany { service.list(true) }
+    @GetMapping("/{id}") fun details(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null) = auth.requireAdmin(token.orEmpty()).flatMap { service.get(id) }
+    @PostMapping fun create(@RequestHeader("Authorization", required = false) token: String? = null, @RequestBody config: TournamentConfig) = auth.requireAdmin(token.orEmpty()).flatMap { service.create(config, it) }
+    @PutMapping("/{id}") fun update(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null, @RequestBody config: TournamentConfig) = auth.requireAdmin(token.orEmpty()).flatMap { service.update(id, config, it) }
+    @DeleteMapping("/{id}") fun delete(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null) = auth.requireAdmin(token.orEmpty()).flatMap { service.delete(id, it) }
+    @PostMapping("/preview") fun preview(@RequestHeader("Authorization", required = false) token: String? = null, @RequestBody config: TournamentConfig) = auth.requireAdmin(token.orEmpty()).map { service.validate(config); bracket.preview(config.maxParticipants, config.gameFormat, config.qualifiersPerRound) }
+    @PostMapping("/{id}/publish") fun publish(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null) = auth.requireAdmin(token.orEmpty()).flatMap { service.publish(id, it) }
+    @PostMapping("/{id}/start") fun start(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null) = auth.requireAdmin(token.orEmpty()).flatMap { service.start(id, it) }
+    @PostMapping("/{id}/cancel") fun cancel(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null, @RequestBody action: TournamentAdminAction) = auth.requireAdmin(token.orEmpty()).flatMap { service.cancel(id, it, action.reason) }
+    @PostMapping("/{id}/{action:disqualify|restart-match|resolve-match|force-complete}") fun intervene(@PathVariable id: String, @PathVariable action: String, @RequestHeader("Authorization", required = false) token: String? = null, @RequestBody request: TournamentAdminAction) = auth.requireAdmin(token.orEmpty()).flatMap { service.intervene(id, it, action, request) }
+    @GetMapping("/{id}/analytics") fun analytics(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null) = auth.requireAdmin(token.orEmpty()).flatMap { service.get(id) }.map { t -> mapOf(
         "participants" to t.registeredParticipants, "matches" to t.matches.size, "completedMatches" to t.matches.count { it.resultVerified },
         "disputedMatches" to t.matches.count { it.status == TournamentMatchStatus.DISPUTED },
         "verifiedEntryCollections" to t.registrations.filter { it.paymentStatus == "PAID" }.sumOf { it.entryFee },
         "pendingRewards" to t.rewards.count { it.status != "SETTLED" }, "settledPoints" to t.rewards.sumOf { it.amount },
     ) }
-    @GetMapping("/{id}/audit") fun audit(@PathVariable id: String, @RequestHeader("Authorization") token: String) = auth.requireAdmin(token).flatMapMany {
+    @GetMapping("/{id}/audit") fun audit(@PathVariable id: String, @RequestHeader("Authorization", required = false) token: String? = null) = auth.requireAdmin(token.orEmpty()).flatMapMany {
         store.mongo.find(Query(Criteria.where("tournamentId").`is`(id)).with(Sort.by(Sort.Direction.DESC, "createdAt")).limit(500), TournamentAudit::class.java)
     }
 }

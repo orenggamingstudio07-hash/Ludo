@@ -723,7 +723,7 @@ class BotDiceBiasTests {
     }
 
     @Test
-    fun `bot rolls the exact face that walks a token home`() {
+    fun `bot does not force exact face to walk a home-lane token home`() {
         val settings = BotDiceSettings(botKillFavor2Player = 0, botSixBoostPercent = 0)
         val trials = 4_000
         var finishes = 0
@@ -736,19 +736,20 @@ class BotDiceBiasTests {
                 context = huntContext(),
                 random = Random(seed),
             )
-            if (decision.dice == 3 && decision.forcedTokenIndex == 0) {
+            assertEquals(null, decision.forcedTokenIndex)
+            if (decision.dice == 3) {
                 finishes += 1
             }
         }
         val rate = finishes.toDouble() / trials
         assertTrue(
-            rate in 0.40..0.60,
-            "expected roughly $BOT_HOME_FINISH_FAVOR_PERCENT% of rolls to finish the token, got $rate",
+            rate in 0.13..0.21,
+            "expected unbiased natural ~1/6 rate for finishing face, got $rate",
         )
     }
 
     @Test
-    fun `home finish favor still applies when a stalk plan is present`() {
+    fun `bot does not favor home finish even when a stalk plan is present`() {
         val players = listOf(
             player("green", listOf(1, 53, -1, -1), isBot = true),
             player("yellow", listOf(43, -1, -1, -1)),
@@ -757,7 +758,8 @@ class BotDiceBiasTests {
         val settings = BotDiceSettings(botKillFavor2Player = 100, botSixBoostPercent = 0)
 
         var finishes = 0
-        repeat(200) { seed ->
+        val trials = 600
+        repeat(trials) { seed ->
             val decision = rollBotDice(
                 consecutiveSixCount = 0,
                 players = players,
@@ -767,19 +769,25 @@ class BotDiceBiasTests {
                 stalkPlan = plan,
                 random = Random(seed),
             )
-            if (decision.dice == 3 && decision.forcedTokenIndex == 1) {
+            assertEquals(null, decision.forcedTokenIndex)
+            assertEquals(null, decision.stalkPlan)
+            if (decision.dice == 3) {
                 finishes += 1
             }
-            assertEquals(null, decision.stalkPlan)
         }
 
-        assertTrue(finishes > 80, "home finish should still be favored, got $finishes")
+        val rate = finishes.toDouble() / trials
+        assertTrue(
+            rate in 0.12..0.22,
+            "home finish should roll naturally without forcing, got $rate ($finishes/$trials)",
+        )
     }
 
     @Test
-    fun `defaults disable bot kill favor`() {
+    fun `defaults disable bot kill favor and home finish favor`() {
         assertEquals(0, BotDiceSettings.DEFAULT.botKillFavor2Player)
         assertEquals(0, BotDiceSettings.DEFAULT.botKillFavorMultiPlayer)
         assertEquals(30, BotDiceSettings.DEFAULT.userKillFavor2Player)
+        assertEquals(0, BOT_HOME_FINISH_FAVOR_PERCENT)
     }
 }

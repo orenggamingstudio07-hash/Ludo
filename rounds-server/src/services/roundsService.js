@@ -32,6 +32,7 @@ const ROOM_PROJECTION = {
   code: 1,
   mode: 1,
   entryFee: 1,
+  prizePool: 1,
   "seats.userId": 1,
   "seats.displayName": 1,
   "seats.color": 1,
@@ -257,13 +258,20 @@ function renderSingleRoundHtml(round) {
   });
 }
 
-function calculateWinnerAmount(potAmount, realPlayerCount, platformFeePerPlayer) {
-  const feePerPlayer = Number.isFinite(platformFeePerPlayer)
-    ? Math.max(0, platformFeePerPlayer)
-    : config.platformFeePerPlayer;
+function calculateWinnerAmount(
+  potAmount,
+  platformFeePercent = config.platformFeePercent,
+  roomPrizePool = null,
+) {
+  if (Number.isInteger(roomPrizePool) && roomPrizePool >= 0) {
+    return Math.min(potAmount, roomPrizePool);
+  }
+  const safePercent = Number.isFinite(platformFeePercent)
+    ? Math.min(100, Math.max(0, platformFeePercent))
+    : config.platformFeePercent;
   const rakeAmount = Math.min(
     potAmount,
-    Math.max(0, realPlayerCount) * feePerPlayer,
+    Math.round((potAmount * safePercent) / 100),
   );
 
   return potAmount - rakeAmount;
@@ -310,7 +318,7 @@ function indexRoomParticipants(room) {
   return participantsByStoredUserId;
 }
 
-function buildRound(match, room, platformFeePerPlayer = config.platformFeePerPlayer) {
+function buildRound(match, room, platformFeePercent = config.platformFeePercent) {
   const reservations = Array.isArray(room?.walletReservations)
     ? room.walletReservations
     : [];
@@ -341,13 +349,11 @@ function buildRound(match, room, platformFeePerPlayer = config.platformFeePerPla
   const isHouseWinner = Boolean(
     match.winnerUserId && match.winnerUserId === config.houseUserId,
   );
-  const paidReservationCount = reservations.filter(
-    (reservation) => reservation?.amount > 0,
-  ).length;
-  const seatCount = storedPlayers.length;
-  const feePlayerCount = paidReservationCount > 0 ? paidReservationCount : seatCount;
+  const roomPrizePool = Number.isInteger(room?.prizePool) && room.prizePool >= 0
+    ? room.prizePool
+    : null;
   const winnerAmount = match.winnerUserId && !isHouseWinner
-    ? calculateWinnerAmount(totalPotAmount, feePlayerCount, platformFeePerPlayer)
+    ? calculateWinnerAmount(totalPotAmount, platformFeePercent, roomPrizePool)
     : 0;
 
   const players = storedPlayers.map((player) => {
@@ -390,7 +396,10 @@ function buildRound(match, room, platformFeePerPlayer = config.platformFeePerPla
     currency: config.walletCurrency,
     entryFee: safeAmount(match.entryFee ?? room?.entryFee),
     totalPotAmount,
-    platformFeePerPlayer,
+    platformFeePercent,
+    platformFeePerPlayer: Math.round(
+      (safeAmount(match.entryFee ?? room?.entryFee) * platformFeePercent) / 100,
+    ),
     winnerReason: resolveWinnerReason(match),
     endMessage: resolveEndMessage(match),
     leaveMessage: resolveLeaveMessage(match),
@@ -420,18 +429,18 @@ class RoundsService {
     this.platformSettingsService = platformSettingsService;
   }
 
-  async resolvePlatformFeePerPlayer() {
+  async resolvePlatformFeePercent() {
     if (!this.platformSettingsService) {
-      return config.platformFeePerPlayer;
+      return config.platformFeePercent;
     }
     const settings = await this.platformSettingsService.getSettings();
-    return settings.platformFeePerPlayer;
+    return settings.platformFeePercent;
   }
 
   async listLudoRounds({ page, limit }) {
     const filter = { status: "FINISHED" };
     const skip = (page - 1) * limit;
-    const platformFeePerPlayer = await this.resolvePlatformFeePerPlayer();
+    const platformFeePercent = await this.resolvePlatformFeePercent();
 
     const [totalItems, matches] = await Promise.all([
       this.matches.countDocuments(filter),
@@ -460,7 +469,7 @@ class RoundsService {
       data: matches.map((match) => buildRound(
         match,
         roomsById.get(String(match.roomId)),
-        platformFeePerPlayer,
+        platformFeePercent,
       )),
       pagination: {
         page,
@@ -474,7 +483,7 @@ class RoundsService {
   }
 
   async getSingleLudoRoundHtml({ userId, operatorId, lobbyId }) {
-    const platformFeePerPlayer = await this.resolvePlatformFeePerPlayer();
+    const platformFeePercent = await this.resolvePlatformFeePercent();
     const room = await this.rooms.findOne(
       {
         _id: lobbyId,
@@ -516,7 +525,7 @@ class RoundsService {
       );
     }
 
-    return renderSingleRoundHtml(buildRound(match, room, platformFeePerPlayer));
+    return renderSingleRoundHtml(buildRound(match, room, platformFeePercent));
   }
 }
 

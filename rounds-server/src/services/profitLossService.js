@@ -36,6 +36,7 @@ const ROOM_PROJECTION = {
   code: 1,
   mode: 1,
   entryFee: 1,
+  prizePool: 1,
   "seats.userId": 1,
   "seats.displayName": 1,
   "seats.color": 1,
@@ -50,18 +51,20 @@ const ROOM_PROJECTION = {
   "walletReservations.operatorUserId": 1,
 };
 
-function calculatePlatformFee(amount, platformFeePerPlayer = config.platformFeePerPlayer) {
+function calculatePlatformFee(amount, platformFeePercent = config.platformFeePercent) {
   if (!amount || amount <= 0) {
     return 0;
   }
 
-  return Math.min(amount, Math.max(0, platformFeePerPlayer));
+  const safePercent = Math.min(100, Math.max(0, platformFeePercent));
+  return Math.min(amount, Math.round((amount * safePercent) / 100));
 }
 
-function calculateRakeOnPot(potAmount, seatCount, platformFeePerPlayer = config.platformFeePerPlayer) {
+function calculateRakeOnPot(potAmount, platformFeePercent = config.platformFeePercent) {
+  const safePercent = Math.min(100, Math.max(0, platformFeePercent));
   return Math.min(
     potAmount,
-    Math.max(0, seatCount) * Math.max(0, platformFeePerPlayer),
+    Math.round((potAmount * safePercent) / 100),
   );
 }
 
@@ -79,7 +82,8 @@ function operatorLabel(operatorId) {
 }
 
 function buildGameProfitLoss(round) {
-  const platformFeePerPlayer = round.platformFeePerPlayer ?? config.platformFeePerPlayer;
+  const platformFeePercent = round.platformFeePercent ?? config.platformFeePercent;
+  const platformFeePerPlayer = round.platformFeePerPlayer ?? calculatePlatformFee(round.entryFee, platformFeePercent);
   const realPlayers = round.players.filter((player) => !player.isBot);
   const botPlayers = round.players.filter((player) => player.isBot);
   const totalRealIncome = realPlayers.reduce(
@@ -88,13 +92,11 @@ function buildGameProfitLoss(round) {
   );
   const displayPotRake = calculateRakeOnPot(
     round.totalPotAmount,
-    round.players.length,
-    platformFeePerPlayer,
+    platformFeePercent,
   );
   const realPotRake = calculateRakeOnPot(
     totalRealIncome,
-    realPlayers.length,
-    platformFeePerPlayer,
+    platformFeePercent,
   );
   const winnerIsHouse = Boolean(round.winner?.isHouse);
   const winnerIsReal = Boolean(round.winner) && !round.winner.isBot && !winnerIsHouse;
@@ -102,7 +104,7 @@ function buildGameProfitLoss(round) {
   const platformProfit = totalRealIncome - winnerPayout;
 
   const players = round.players.map((player) => {
-    const platformFee = calculatePlatformFee(player.betAmount, platformFeePerPlayer);
+    const platformFee = calculatePlatformFee(player.betAmount, platformFeePercent);
     const profitLoss = player.isBot
       ? null
       : player.winAmount - player.betAmount;
@@ -134,6 +136,7 @@ function buildGameProfitLoss(round) {
     status: round.status,
     currency: round.currency,
     entryFee: round.entryFee,
+    platformFeePercent,
     platformFeePerPlayer,
     playerCount: round.players.length,
     realPlayerCount: realPlayers.length,
@@ -330,6 +333,7 @@ function buildSummary(games) {
 
   return {
     currency: config.walletCurrency,
+    platformFeePercent: games[0]?.platformFeePercent ?? config.platformFeePercent,
     platformFeePerPlayer: games[0]?.platformFeePerPlayer ?? config.platformFeePerPlayer,
     ...totals,
     byOperator: buildOperatorBreakdown(games),
@@ -395,16 +399,16 @@ class ProfitLossService {
     this.platformSettingsService = platformSettingsService;
   }
 
-  async resolvePlatformFeePerPlayer() {
+  async resolvePlatformFeePercent() {
     if (!this.platformSettingsService) {
-      return config.platformFeePerPlayer;
+      return config.platformFeePercent;
     }
     const settings = await this.platformSettingsService.getSettings();
-    return settings.platformFeePerPlayer;
+    return settings.platformFeePercent;
   }
 
   async attachRooms(matches) {
-    const platformFeePerPlayer = await this.resolvePlatformFeePerPlayer();
+    const platformFeePercent = await this.resolvePlatformFeePercent();
     const roomIds = [...new Set(matches.map((match) => match.roomId).filter(Boolean))];
     const rooms = roomIds.length === 0
       ? []
@@ -414,7 +418,7 @@ class ProfitLossService {
     const roomsById = new Map(rooms.map((room) => [String(room._id), room]));
 
     return matches.map((match) => buildGameProfitLoss(
-      buildRound(match, roomsById.get(String(match.roomId)), platformFeePerPlayer),
+      buildRound(match, roomsById.get(String(match.roomId)), platformFeePercent),
     ));
   }
 
@@ -471,6 +475,7 @@ class ProfitLossService {
 
     return {
       currency: config.walletCurrency,
+      platformFeePercent: filteredGames[0]?.platformFeePercent ?? config.platformFeePercent,
       platformFeePerPlayer: filteredGames[0]?.platformFeePerPlayer ?? config.platformFeePerPlayer,
       totalGames: safeStats.totalGames ?? 0,
       totalRealIncome: safeStats.totalRealIncome ?? 0,

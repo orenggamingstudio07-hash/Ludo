@@ -347,6 +347,7 @@ data class GameLevelResponse(
 data class GameLevelsResponse(
     val currency: String,
     val platformFeePerPlayer: Long,
+    val platformFeePercent: Long = 10,
     val levels: List<GameLevelResponse>,
 )
 
@@ -2550,8 +2551,8 @@ class LobbyService(
                     level.enabled && (playerFilter == null || playerFilter in level.playerModes)
                 }
                 .map { level ->
-                    val prize2p = resolveLevelPrizePool(level, 2, settings.platformFeePerPlayer)
-                    val prize4p = resolveLevelPrizePool(level, 4, settings.platformFeePerPlayer)
+                    val prize2p = resolveLevelPrizePool(level, 2, settings.platformFeePercent)
+                    val prize4p = resolveLevelPrizePool(level, 4, settings.platformFeePercent)
                     val effectivePlayers = playerFilter ?: if (2 in level.playerModes) 2 else 4
                     GameLevelResponse(
                         id = level.id,
@@ -2567,6 +2568,7 @@ class LobbyService(
             GameLevelsResponse(
                 currency = settings.currency,
                 platformFeePerPlayer = settings.platformFeePerPlayer,
+                platformFeePercent = settings.platformFeePercent,
                 levels = filtered,
             )
         }

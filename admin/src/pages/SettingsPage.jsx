@@ -10,6 +10,8 @@ function normalizeLevelsForState(levels) {
     id: String(level.id || `level_${index + 1}`),
     name: String(level.name || `LEVEL ${index + 1}`),
     entryFee: String(level.entryFee ?? 100),
+    prizePool2p: level.prizePool2p ?? null,
+    prizePool4p: level.prizePool4p ?? null,
     playerModes: Array.isArray(level.playerModes) && level.playerModes.length > 0
       ? [...new Set(level.playerModes.map(Number).filter((m) => m === 2 || m === 4))].sort((a, b) => a - b)
       : [2, 4],
@@ -22,6 +24,8 @@ function serializeLevels(levels) {
     id: level.id,
     name: String(level.name || "").trim(),
     entryFee: Number(level.entryFee),
+    prizePool2p: level.prizePool2p ?? null,
+    prizePool4p: level.prizePool4p ?? null,
     playerModes: level.playerModes,
     enabled: level.enabled !== false,
     sortOrder: index + 1,
@@ -47,15 +51,16 @@ function validateLevels(levels) {
   return "";
 }
 
-function prizePool(entryFee, players, platformFee) {
+function prizePool(entryFee, players, feePercent) {
   const pot = entryFee * players;
-  const rake = Math.min(Math.max(platformFee, 0) * players, pot);
+  const pct = Math.min(100, Math.max(0, Number(feePercent) || 0));
+  const rake = Math.min(Math.round((pot * pct) / 100), pot);
   return Math.max(0, pot - rake);
 }
 
 export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" }, ref) {
-  const [fee, setFee] = useState("10");
-  const [savedFee, setSavedFee] = useState(10);
+  const [feePercent, setFeePercent] = useState("10");
+  const [savedFeePercent, setSavedFeePercent] = useState(10);
   const [levels, setLevels] = useState([]);
   const [savedLevelsJson, setSavedLevelsJson] = useState("[]");
   const [updatedAt, setUpdatedAt] = useState(null);
@@ -65,10 +70,10 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
   const [error, setError] = useState("");
 
   const applySettings = useCallback((settings) => {
-    const nextFee = settings.platformFeePerPlayer ?? 10;
+    const nextFeePercent = settings.platformFeePercent ?? 10;
     const nextLevels = normalizeLevelsForState(settings.gameLevels);
-    setFee(String(nextFee));
-    setSavedFee(nextFee);
+    setFeePercent(String(nextFeePercent));
+    setSavedFeePercent(nextFeePercent);
     setLevels(nextLevels);
     setSavedLevelsJson(JSON.stringify(serializeLevels(nextLevels)));
     setUpdatedAt(settings.updatedAt || null);
@@ -100,12 +105,12 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
     loadSettings().catch(() => {});
   }, [loadSettings]);
 
-  const parsedFee = Number(fee);
-  const feeValid = Number.isInteger(parsedFee) && parsedFee >= 0 && parsedFee <= 1_000_000;
+  const parsedFeePercent = Number(feePercent);
+  const feeValid = Number.isInteger(parsedFeePercent) && parsedFeePercent >= 0 && parsedFeePercent <= 100;
   const levelsValidationError = validateLevels(levels);
   const levelsValid = !levelsValidationError;
   const currentLevelsJson = JSON.stringify(serializeLevels(levels));
-  const dirty = (feeValid && parsedFee !== savedFee) || currentLevelsJson !== savedLevelsJson;
+  const dirty = (feeValid && parsedFeePercent !== savedFeePercent) || currentLevelsJson !== savedLevelsJson;
 
   const updateLevel = (index, patch) => {
     setLevels((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
@@ -135,6 +140,8 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
         id: `level_${Date.now().toString(36)}`,
         name: `LEVEL ${nextNum}`,
         entryFee: String(lastFee),
+        prizePool2p: null,
+        prizePool4p: null,
         playerModes: [2, 4],
         enabled: true,
       },
@@ -170,7 +177,7 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
 
     try {
       const settings = await updatePlatformSettings({
-        platformFeePerPlayer: parsedFee,
+        platformFeePercent: parsedFeePercent,
         gameLevels: serializeLevels(levels),
       });
       applySettings(settings);
@@ -199,32 +206,34 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
             Monetization
           </p>
           <h2 className="mt-1 text-xl font-extrabold tracking-tight text-[var(--color-ink)]">
-            Platform fee per seat
+            Platform fee percentage
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-[var(--color-muted)]">
-            Cut this amount from every seat in the pot (real players and bots) before paying the winner.
-            Example with entry {formatAmount(100, currency)} and fee {formatAmount(feeValid ? parsedFee : savedFee, currency)}:
-            2 seats → winner gets {formatAmount(prizePool(100, 2, feeValid ? parsedFee : savedFee), currency)}; 4 seats → winner gets{" "}
-            {formatAmount(prizePool(100, 4, feeValid ? parsedFee : savedFee), currency)}.
+            Cut this percentage from every seat&apos;s entry price (real players and bots) before paying the winner.
+            With {feeValid ? parsedFeePercent : savedFeePercent}% fee:
+            entry {formatAmount(100, currency)} → 2P {formatAmount(prizePool(100, 2, feeValid ? parsedFeePercent : savedFeePercent), currency)}, 4P{" "}
+            {formatAmount(prizePool(100, 4, feeValid ? parsedFeePercent : savedFeePercent), currency)};
+            entry {formatAmount(1000, currency)} → 2P {formatAmount(prizePool(1000, 2, feeValid ? parsedFeePercent : savedFeePercent), currency)}, 4P{" "}
+            {formatAmount(prizePool(1000, 4, feeValid ? parsedFeePercent : savedFeePercent), currency)}.
           </p>
 
           <label className="mt-6 block max-w-xs">
             <span className="text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--color-muted)]">
-              Fee amount ({currency})
+              Fee percentage (%)
             </span>
             <input
               type="number"
               min={0}
-              max={1_000_000}
+              max={100}
               step={1}
-              value={fee}
-              onChange={(event) => setFee(event.target.value)}
+              value={feePercent}
+              onChange={(event) => setFeePercent(event.target.value)}
               className="mt-2 w-full rounded-xl border border-[var(--color-line)] bg-[#f8faf9] px-4 py-3 text-base font-semibold tabular-nums text-[var(--color-ink)] outline-none ring-[var(--accent)] focus:ring-2"
             />
           </label>
 
           {!feeValid ? (
-            <p className="mt-2 text-sm text-rose-600">Enter a whole number from 0 to 1,000,000.</p>
+            <p className="mt-2 text-sm text-rose-600">Enter a whole number from 0 to 100.</p>
           ) : null}
         </section>
 
@@ -255,7 +264,9 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
             {levels.map((level, index) => {
               const entryNum = Number(level.entryFee);
               const validEntry = Number.isInteger(entryNum) && entryNum > 0;
-              const effectiveFee = feeValid ? parsedFee : savedFee;
+              const effectiveFeePercent = feeValid ? parsedFeePercent : savedFeePercent;
+              const preview2p = level.prizePool2p ?? prizePool(entryNum, 2, effectiveFeePercent);
+              const preview4p = level.prizePool4p ?? prizePool(entryNum, 4, effectiveFeePercent);
               return (
                 <div
                   key={level.id}
@@ -368,7 +379,7 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
                         <span>
                           2P Prize:{" "}
                           <strong className="text-[var(--color-ink)]">
-                            {formatAmount(prizePool(entryNum, 2, effectiveFee), currency)}
+                            {formatAmount(preview2p, currency)}
                           </strong>
                         </span>
                       ) : null}
@@ -376,7 +387,7 @@ export const SettingsPage = forwardRef(function SettingsPage({ currency = "INR" 
                         <span>
                           4P Prize:{" "}
                           <strong className="text-[var(--color-ink)]">
-                            {formatAmount(prizePool(entryNum, 4, effectiveFee), currency)}
+                            {formatAmount(preview4p, currency)}
                           </strong>
                         </span>
                       ) : null}

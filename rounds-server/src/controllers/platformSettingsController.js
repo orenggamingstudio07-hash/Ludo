@@ -15,6 +15,7 @@ function createPlatformSettingsController(platformSettingsService) {
       try {
         const settings = await platformSettingsService.updateSettings({
           platformFeePerPlayer: req.body?.platformFeePerPlayer,
+          platformFeePercent: req.body?.platformFeePercent,
           gameLevels: req.body?.gameLevels,
         });
         res.json(settings);

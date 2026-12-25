@@ -17,6 +17,8 @@ import reactor.core.publisher.Mono
 import reactor.util.retry.Retry
 import org.springframework.dao.OptimisticLockingFailureException
 import com.mongodb.MongoException
+import org.bson.types.ObjectId
+import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
 
@@ -86,15 +88,62 @@ class TournamentStore(val mongo: ReactiveMongoTemplate, private val transaction:
 
 @Component
 class TournamentAdminAuth(private val mongo: ReactiveMongoTemplate) {
+    private val log = LoggerFactory.getLogger(TournamentAdminAuth::class.java)
+
     fun requireAdmin(authorization: String): Mono<String> {
-        val token = authorization.removePrefix("Bearer ").trim()
-        if (!authorization.startsWith("Bearer ") || token.isEmpty()) return Mono.error(DomainException(HttpStatus.UNAUTHORIZED, "Admin login required."))
-        return mongo.findOne(Query(Criteria.where("token").`is`(token).and("expiresAt").gt(Instant.now())), Document::class.java, "admin_sessions")
+        val trimmedHeader = authorization.trim()
+        if (!trimmedHeader.startsWith("Bearer ", ignoreCase = true)) {
+            return Mono.error(DomainException(HttpStatus.UNAUTHORIZED, "Admin login required."))
+        }
+        val token = trimmedHeader.substring(7).trim()
+        if (token.isEmpty() || token.equals("null", ignoreCase = true) || token.equals("undefined", ignoreCase = true)) {
+            return Mono.error(DomainException(HttpStatus.UNAUTHORIZED, "Admin login required."))
+        }
+        val now = java.util.Date.from(Instant.now())
+        return mongo.findOne(
+            Query(Criteria.where("token").`is`(token).and("expiresAt").gt(now)),
+            Document::class.java,
+            "admin_sessions",
+        )
             .flatMap { session ->
                 val adminId = session["adminId"] ?: return@flatMap Mono.empty<String>()
-                mongo.findOne(Query(Criteria.where("_id").`is`(adminId)), Document::class.java, "admin_accounts")
-                    .filter { account -> account["disabled"] != true && (account["role"] == null || account["role"] in listOf("ADMIN", "SUPER_ADMIN", "admin")) }
+                findAdminAccount(adminId, session["email"] as? String)
+                    .filter { account ->
+                        account["disabled"] != true &&
+                            (account["role"] == null || account["role"] in listOf("ADMIN", "SUPER_ADMIN", "admin"))
+                    }
                     .map { adminId.toString() }
-            }.switchIfEmpty(Mono.error(DomainException(HttpStatus.UNAUTHORIZED, "Valid administrator session required.")))
+                    .switchIfEmpty(
+                        Mono.defer {
+                            log.warn("Admin session {} rejected: matching active admin_accounts doc missing", token.take(6))
+                            Mono.empty()
+                        },
+                    )
+            }
+            .switchIfEmpty(
+                Mono.defer {
+                    log.warn("Tournament admin auth failed for tokenPrefix={}", token.take(6))
+                    Mono.error(DomainException(HttpStatus.UNAUTHORIZED, "Valid administrator session required."))
+                },
+            )
+    }
+
+    private fun findAdminAccount(adminId: Any, email: String?): Mono<Document> {
+        val idCandidates = buildList {
+            add(adminId)
+            when (adminId) {
+                is String -> if (ObjectId.isValid(adminId)) add(ObjectId(adminId))
+                is ObjectId -> add(adminId.toHexString())
+            }
+        }.distinct()
+
+        val idCriteria = Criteria.where("_id").`in`(idCandidates)
+        val normalizedEmail = email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val criteria = if (normalizedEmail != null) {
+            Criteria().orOperator(idCriteria, Criteria.where("email").`is`(normalizedEmail))
+        } else {
+            idCriteria
+        }
+        return mongo.findOne(Query(criteria), Document::class.java, "admin_accounts")
     }
 }

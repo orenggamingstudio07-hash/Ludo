@@ -32,6 +32,14 @@ function normalizeFee(value, fallback = config.platformFeePerPlayer) {
   return parsed;
 }
 
+function normalizeFeePercent(value, fallback = config.platformFeePercent) {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 100) {
+    return fallback;
+  }
+  return parsed;
+}
+
 function normalizePlayerModes(modes) {
   if (!Array.isArray(modes)) {
     return [2, 4];
@@ -183,6 +191,7 @@ function validateGameLevels(levels) {
 function toSettingsResponse(doc) {
   return {
     platformFeePerPlayer: normalizeFee(doc.platformFeePerPlayer),
+    platformFeePercent: normalizeFeePercent(doc.platformFeePercent),
     gameLevels: normalizeStoredLevels(doc.gameLevels),
     updatedAt: doc.updatedAt || null,
   };
@@ -202,6 +211,7 @@ class PlatformSettingsService {
     const created = {
       _id: SETTINGS_ID,
       platformFeePerPlayer: config.platformFeePerPlayer,
+      platformFeePercent: config.platformFeePercent,
       gameLevels: cloneDefaultGameLevels(),
       updatedAt: new Date(),
     };
@@ -209,7 +219,7 @@ class PlatformSettingsService {
     return toSettingsResponse(created);
   }
 
-  async updateSettings({ platformFeePerPlayer, gameLevels }) {
+  async updateSettings({ platformFeePerPlayer, platformFeePercent, gameLevels }) {
     const current = await this.getSettings();
     const nextFields = {};
 
@@ -224,6 +234,19 @@ class PlatformSettingsService {
       nextFields.platformFeePerPlayer = fee;
     } else {
       nextFields.platformFeePerPlayer = current.platformFeePerPlayer;
+    }
+
+    if (platformFeePercent !== undefined) {
+      const feePercent = Number(platformFeePercent);
+      if (!Number.isInteger(feePercent) || feePercent < 0 || feePercent > 100) {
+        const error = new Error("platformFeePercent must be an integer between 0 and 100.");
+        error.status = 400;
+        error.code = "INVALID_PLATFORM_FEE";
+        throw error;
+      }
+      nextFields.platformFeePercent = feePercent;
+    } else {
+      nextFields.platformFeePercent = current.platformFeePercent;
     }
 
     if (gameLevels !== undefined) {
@@ -248,6 +271,7 @@ class PlatformSettingsService {
 
     return {
       platformFeePerPlayer: nextFields.platformFeePerPlayer,
+      platformFeePercent: nextFields.platformFeePercent,
       gameLevels: nextFields.gameLevels,
       updatedAt,
     };

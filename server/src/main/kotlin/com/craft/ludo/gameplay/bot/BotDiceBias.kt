@@ -68,11 +68,10 @@ internal const val YARD_SIX_NUDGE_RANGE = 0.12
  */
 internal const val BOT_VS_BOT_KILL_FAVOR_PERCENT = 25
 /**
- * Favor for the exact face that walks a bot token onto its home square.
- * Matches are won by bringing four tokens home rather than by capturing, and an
- * "exact number" reads as luck far more than a suspicious run of kills does.
+ * Home-finish dice forcing is disabled (0): bots do not get biased exact rolls
+ * to qualify or walk tokens onto their home square.
  */
-internal const val BOT_HOME_FINISH_FAVOR_PERCENT = 50
+internal const val BOT_HOME_FINISH_FAVOR_PERCENT = 0
 /** Hardcoded move-AI scale when capturing another bot (vs real player). */
 internal const val BOT_VS_BOT_CAPTURE_SCORE_MULTIPLIER = 0.28
 /**
@@ -314,33 +313,6 @@ internal fun findHomeFinishOptions(
 }
 
 /**
- * Roll the exact face that brings a token home, naming the token so the move AI
- * cannot spend the face on a capture and leave the token stranded.
- */
-private fun rollWithHomeFinishFavor(
-    allowSix: Boolean,
-    players: List<MatchPlayerState>,
-    playerIndex: Int,
-    favorPercent: Int,
-    random: Random,
-): BotDiceDecision? {
-    val roller = players.getOrNull(playerIndex) ?: return null
-    if (!roller.isBot) {
-        return null
-    }
-    val options = findHomeFinishOptions(players, playerIndex)
-        .filter { option -> allowSix || option.dice != 6 }
-    if (options.isEmpty()) {
-        return null
-    }
-    if (random.nextInt(100) >= favorPercent) {
-        return null
-    }
-    val chosen = options[random.nextInt(options.size)]
-    return BotDiceDecision(dice = chosen.dice, forcedTokenIndex = chosen.tokenIndex)
-}
-
-/**
  * Soft bot→bot kill favor: about 25% of the time force a bot-only kill face.
  */
 fun rollWithBotVsBotKillFavor(
@@ -466,8 +438,8 @@ fun rollUserDice(
 }
 
  /**
- * Roll dice for a bot. Kill faces are not forced — captures only happen on a
- * natural roll. Still allows home-finish favor and a mild six boost.
+ * Roll dice for a bot. Neither kill faces nor exact home-finish faces are forced —
+ * captures and home finishes only happen on natural weighted rolls.
  * Allows back-to-back sixes up to 2 (consecutiveSixCount < 2).
  */
 fun rollBotDice(
@@ -480,18 +452,7 @@ fun rollBotDice(
     random: Random = Random.Default,
 ): BotDiceDecision {
     val allowSix = resolveAllowSix(consecutiveSixCount, isBot = true, context)
-    // Walk tokens home when an exact face is available.
-    val finishing = rollWithHomeFinishFavor(
-        allowSix = allowSix,
-        players = players,
-        playerIndex = playerIndex,
-        favorPercent = BOT_HOME_FINISH_FAVOR_PERCENT,
-        random = random,
-    )
-    if (finishing != null) {
-        return finishing
-    }
-    // No kill-face / stalk manipulation — natural weighted roll only.
+    // No home-finish, kill-face, or stalk manipulation — natural weighted roll only.
     val baseSixProbability = if (consecutiveSixCount >= 2) {
         0.0
     } else {

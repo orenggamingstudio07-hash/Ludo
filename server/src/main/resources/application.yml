@@ -8,7 +8,6 @@ spring:
   data:
     mongodb:
       uri: ${MONGODB_URI:mongodb://localhost:27017/potludo}
-      database: ${MONGODB_DATABASE:potludo}
 
     redis:
       host: ${REDIS_HOST:localhost}

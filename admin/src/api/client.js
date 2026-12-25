@@ -154,6 +154,9 @@ export function updatePlatformSettings(payload) {
   if (payload?.platformFeePerPlayer !== undefined) {
     body.platformFeePerPlayer = payload.platformFeePerPlayer;
   }
+  if (payload?.platformFeePercent !== undefined) {
+    body.platformFeePercent = payload.platformFeePercent;
+  }
   if (payload?.gameLevels !== undefined) {
     body.gameLevels = payload.gameLevels;
   }

@@ -125,7 +125,7 @@ class OnlineMatchmakingService(
                         levelId = matched.id,
                         levelName = matched.name,
                         entryFee = matched.entryFee,
-                        prizePool = resolveLevelPrizePool(matched, maxPlayers, settings.platformFeePerPlayer),
+                        prizePool = resolveLevelPrizePool(matched, maxPlayers, settings.platformFeePercent),
                     ),
                 )
             }

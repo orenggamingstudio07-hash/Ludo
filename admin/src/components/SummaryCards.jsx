@@ -99,9 +99,11 @@ export function SummaryCards({ summary }) {
     return null;
   }
 
-  const feeHint = summary.platformFeePerPlayer != null
-    ? `${formatAmount(summary.platformFeePerPlayer, summary.currency)} / seat`
-    : "Configured platform fee";
+  const feeHint = summary.platformFeePercent != null
+    ? `${summary.platformFeePercent}% / entry`
+    : summary.platformFeePerPlayer != null
+      ? `${formatAmount(summary.platformFeePerPlayer, summary.currency)} / seat`
+      : "Configured platform fee";
 
   const botMatches = summary.botMatches ?? 0;
   const botMatchWins = summary.botMatchWins ?? 0;

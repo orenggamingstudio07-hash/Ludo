@@ -3,10 +3,11 @@ import { getAdminToken } from "./authStorage";
 const base = import.meta.env.VITE_TOURNAMENT_API_BASE_URL || "/api/admin/tournaments";
 
 export async function tournamentRequest(path = "", method = "GET", body) {
+  const token = getAdminToken();
   const response = await fetch(`${base}${path}`, {
     method,
     headers: {
-      Authorization: `Bearer ${getAdminToken()}`,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       "Content-Type": "application/json",
     },
     ...(body ? { body: JSON.stringify(body) } : {}),

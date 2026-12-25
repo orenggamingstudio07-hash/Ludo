@@ -921,12 +921,8 @@ const USER_SIX_BOOST_PERCENT = 80;
 const TARGET_PLAYER_TO_BOT_SIX_RATIO = 7 / 11;
 /** Bot→bot kill favor (~2–3 of 10), kept low so bots do not farm each other. */
 const BOT_VS_BOT_KILL_FAVOR_PERCENT = 25;
-/**
- * Favor for the exact face that walks a bot token onto its home square.
- * Matches are won by bringing four tokens home rather than by capturing, and an
- * "exact number" reads as luck far more than a suspicious run of kills does.
- */
-const BOT_HOME_FINISH_FAVOR_PERCENT = 50;
+/** Home-finish dice forcing is disabled (0) so bots roll home finishes naturally. */
+const BOT_HOME_FINISH_FAVOR_PERCENT = 0;
 
 function killFavorPercentForBot(players) {
   return players.length === 2 ? BOT_KILL_FAVOR_2P : BOT_KILL_FAVOR_MULTI;
@@ -1517,28 +1513,6 @@ function findHomeFinishOptions(players, playerIndex) {
   }, []);
 }
 
-/**
- * Roll the exact face that brings a token home, naming the token so the move AI
- * cannot spend the face on a capture and leave the token stranded.
- */
-function rollWithHomeFinishFavor(players, playerIndex, allowSix) {
-  const roller = players[playerIndex];
-  if (!roller?.isBot) {
-    return null;
-  }
-  const options = findHomeFinishOptions(players, playerIndex).filter(
-    (option) => allowSix || option.dice !== 6,
-  );
-  if (!options.length) {
-    return null;
-  }
-  if (Math.random() * 100 >= BOT_HOME_FINISH_FAVOR_PERCENT) {
-    return null;
-  }
-  const chosen = options[Math.floor(Math.random() * options.length)];
-  return botDiceDecision(chosen.dice, null, chosen.tokenIndex);
-}
-
 function rollWithBotVsBotKillFavor(players, playerIndex, allowSix) {
   const roller = players[playerIndex];
   if (!roller?.isBot) {
@@ -1558,7 +1532,8 @@ function rollWithBotVsBotKillFavor(players, playerIndex, allowSix) {
 
 /**
  * Bot rolls with kill favor and staged hunts on human tokens. Home finish is
- * prioritized over hunts. Uses the same triple-six rule as human players.
+ * rolled naturally without forcing the exact finishing face. Uses the same
+ * triple-six rule as human players.
  */
 function rollBotDiceValue(
   consecutiveSixCount,
@@ -1569,11 +1544,6 @@ function rollBotDiceValue(
 ) {
   const diceContext = context ?? buildDiceRollContext(players, playerIndex);
   const allowSix = resolveAllowSix(consecutiveSixCount, true, diceContext);
-
-  const finishing = rollWithHomeFinishFavor(players, playerIndex, allowSix);
-  if (finishing) {
-    return finishing;
-  }
 
   const stalked = resolveStalkDice(
     players,
@@ -8177,7 +8147,15 @@ function OnlineLevelSelectScreen({
                     >
                       <span>JOIN NOW</span>
                       <span className="level-card-join-arrow" aria-hidden="true">
-                        ›
+                        <svg viewBox="0 0 16 16" fill="none">
+                          <path
+                            d="M6 3.5L10.5 8L6 12.5"
+                            stroke="currentColor"
+                            strokeWidth="2.4"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
                       </span>
                     </button>
                   </div>

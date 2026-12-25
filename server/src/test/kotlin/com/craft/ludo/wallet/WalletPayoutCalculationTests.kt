@@ -41,11 +41,11 @@ class WalletPayoutCalculationTests {
         val payoutAmount = calculateWinnerLedgerPayoutAmount(
             winnerUserId = winnerUserId,
             paidReservations = reservations,
-            platformFeePerPlayer = 10,
+            platformFeePercent = 10,
         )
 
-        // 400 pot - (10 fee × 4 seats) = 360
-        assertThat(calculateFlatPlatformFeeAmount(reservations, 10)).isEqualTo(40)
+        // 400 pot - 10% (40 fee) = 360
+        assertThat(calculatePlatformFeeAmount(reservations, 10)).isEqualTo(40)
         assertThat(payoutAmount).isEqualTo(360)
     }
 
@@ -69,15 +69,15 @@ class WalletPayoutCalculationTests {
         val payoutAmount = calculateWinnerLedgerPayoutAmount(
             winnerUserId = winnerUserId,
             paidReservations = reservations,
-            platformFeePerPlayer = 10,
+            platformFeePercent = 10,
         )
 
-        assertThat(calculateFlatPlatformFeeAmount(reservations, 10)).isEqualTo(20)
+        assertThat(calculatePlatformFeeAmount(reservations, 10)).isEqualTo(20)
         assertThat(payoutAmount).isEqualTo(180)
     }
 
     @Test
-    fun `two real players pay ten each so winner receives one hundred eighty`() {
+    fun `two real players pay ten percent fee so hundred each wins one hundred eighty`() {
         val winnerUserId = "player-a"
         val reservations = listOf(
             WalletReservation(
@@ -95,11 +95,37 @@ class WalletPayoutCalculationTests {
         val payoutAmount = calculateWinnerLedgerPayoutAmount(
             winnerUserId = winnerUserId,
             paidReservations = reservations,
-            platformFeePerPlayer = 10,
+            platformFeePercent = 10,
         )
 
-        assertThat(calculateFlatPlatformFeeAmount(reservations, 10)).isEqualTo(20)
+        assertThat(calculatePlatformFeeAmount(reservations, 10)).isEqualTo(20)
         assertThat(payoutAmount).isEqualTo(180)
+    }
+
+    @Test
+    fun `two real players pay one thousand each with ten percent fee so winner receives eighteen hundred`() {
+        val winnerUserId = "player-a"
+        val reservations = listOf(
+            WalletReservation(
+                userId = winnerUserId,
+                transactionId = "roomfee_a",
+                amount = 1000,
+            ),
+            WalletReservation(
+                userId = "player-b",
+                transactionId = "roomfee_b",
+                amount = 1000,
+            ),
+        )
+
+        val payoutAmount = calculateWinnerLedgerPayoutAmount(
+            winnerUserId = winnerUserId,
+            paidReservations = reservations,
+            platformFeePercent = 10,
+        )
+
+        assertThat(calculatePlatformFeeAmount(reservations, 10)).isEqualTo(200)
+        assertThat(payoutAmount).isEqualTo(1800)
     }
 
     @Test
@@ -140,7 +166,7 @@ class WalletPayoutCalculationTests {
         val payoutAmount = calculateWinnerLedgerPayoutAmount(
             winnerUserId = botWinnerUserId,
             paidReservations = reservations,
-            platformFeePerPlayer = 10,
+            platformFeePercent = 10,
         )
 
         assertThat(payoutAmount).isEqualTo(360)
