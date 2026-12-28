@@ -197,7 +197,7 @@ Any of:
 
 ## 6. Forfeit / AFK / abandon
 
-AFK rule: miss **2 turns** in the whole match → removed (`maxMissedTurns`).
+AFK rule: miss **3 turns** in the whole match → removed (`maxMissedTurns`).
 
 Logic: `resolveAbandonOutcome` in `GameplayModule.kt`.
 
@@ -238,7 +238,7 @@ Detection: active guest session with operator credentials (`operatorSessionForUs
 | Operator debit HTTP | `APP_OPERATOR_BASE_URL` + `APP_OPERATOR_BALANCE_PATH` | balance API |
 | Operator credit HTTP | `APP_OPERATOR_CREDIT_URL` (or `APP_OPERATOR_CREDIT_PATH`) | winner/refund credit |
 | Cashout AMQP (legacy, unused for credits) | `AMQP_URI`, `APP_OPERATOR_CREDIT_*` | exchange `/games/admin`, queue/key `games_cashout` |
-| AFK miss limit | `APP_GAMEPLAY_MAX_MISSED_TURNS` | `2` |
+| AFK miss limit | `APP_GAMEPLAY_MAX_MISSED_TURNS` | `3` |
 
 Source: `server/src/main/resources/application.yml`
 

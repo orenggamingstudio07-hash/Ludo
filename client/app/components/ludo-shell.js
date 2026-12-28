@@ -1645,7 +1645,7 @@ function resolveForcedAutoMoveToken(selectableTokenIndexes) {
   return Number(selectableTokenIndexes[0]);
 }
 
-const MAX_MISSED_TURNS = 2;
+const MAX_MISSED_TURNS = 3;
 
 function applyLocalMissedTurn(match, playerIndex) {
   const activePlayer = match.players[playerIndex];
@@ -1657,6 +1657,11 @@ function applyLocalMissedTurn(match, playerIndex) {
   );
 
   if (nextMissedTurns < MAX_MISSED_TURNS) {
+    const warningDetail =
+      nextMissedTurns >= MAX_MISSED_TURNS - 1
+        ? "ran out of time. One more miss and you will be removed from the match."
+        : "ran out of time.";
+
     return startPlayerTurn(
       {
         ...match,
@@ -1666,7 +1671,7 @@ function applyLocalMissedTurn(match, playerIndex) {
         events: prependMatchEvent(
           match.events,
           activePlayer.name,
-          "ran out of time. One more miss and you will be removed from the match.",
+          warningDetail,
         ),
       },
       (playerIndex + 1) % match.players.length,
@@ -5692,8 +5697,8 @@ function BoardScreen({
   const [isGameMenuOpen, setIsGameMenuOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isSoundOn, setIsSoundOn] = useSoundSetting();
-  const [showMissTurnWarning, setShowMissTurnWarning] = useState(false);
-  const warnedMissMatchIdRef = useRef(null);
+  const [missTurnWarningCount, setMissTurnWarningCount] = useState(0);
+  const warnedMissStateRef = useRef({ matchId: null, count: 0 });
   const [autoSpinExpiredTurnId, setAutoSpinExpiredTurnId] = useState(null);
   const [opponentDiceSpin, setOpponentDiceSpin] = useState(null);
   const [boardSyncMatch, setBoardSyncMatch] = useState(match);
@@ -5737,24 +5742,33 @@ function BoardScreen({
 
   useEffect(() => {
     if (!userPlayerId || match.phase === "finished" || match.winnerId) {
-      return;
+      return undefined;
     }
 
     const userPlayer = match.players.find((player) => player.id === userPlayerId);
     const missedTurns = Number(userPlayer?.missedTurns ?? 0);
 
+    if (missedTurns === 0) {
+      warnedMissStateRef.current = { matchId: match.id, count: 0 };
+      const resetId = window.setTimeout(() => setMissTurnWarningCount(0), 0);
+      return () => window.clearTimeout(resetId);
+    }
+
+    const previous = warnedMissStateRef.current;
     if (
       missedTurns >= 1 &&
       !userPlayer?.isAbandoned &&
-      warnedMissMatchIdRef.current !== match.id
+      (previous.matchId !== match.id || missedTurns > previous.count)
     ) {
-      warnedMissMatchIdRef.current = match.id;
-      setShowMissTurnWarning(true);
+      warnedMissStateRef.current = { matchId: match.id, count: missedTurns };
+      const timerId = window.setTimeout(
+        () => setMissTurnWarningCount(missedTurns),
+        0,
+      );
+      return () => window.clearTimeout(timerId);
     }
 
-    if (missedTurns === 0) {
-      warnedMissMatchIdRef.current = null;
-    }
+    return undefined;
   }, [match.id, match.phase, match.players, match.winnerId, userPlayerId]);
 
   useEffect(() => {
@@ -6243,8 +6257,14 @@ function BoardScreen({
       />
 
       <MissTurnWarningToast
-        isOpen={showMissTurnWarning}
-        onClose={() => setShowMissTurnWarning(false)}
+        isOpen={
+          missTurnWarningCount > 0 &&
+          match.phase !== "finished" &&
+          !match.winnerId
+        }
+        missedTurns={missTurnWarningCount}
+        maxMissedTurns={MAX_MISSED_TURNS}
+        onClose={() => setMissTurnWarningCount(0)}
       />
 
       {statusMessage ? (
@@ -6682,8 +6702,8 @@ function WaitingLobbyScreen({
 
         <footer className="lobby-stage-footer">
           <p>
-            Tip: If you miss 2 turns in the match, you will be removed and your
-            opponent will win.
+            Tip: If you miss {MAX_MISSED_TURNS} turns in the match, you will be
+            removed and your opponent will win.
           </p>
           <span className="lobby-stage-brand">Pot Ludo</span>
         </footer>
@@ -6705,29 +6725,38 @@ function BoardTransitionScreen({
   title = "Connecting",
   statusMessage = "",
 }) {
+  const resolvedStatus = statusMessage || "Preparing your table...";
+
   return (
     <AppFrame
-      screenClassName="screen-board screen-board-match"
+      screenClassName="screen-board screen-board-match screen-board-transition"
       backdrop={<GameBackdrop />}
     >
       <BoardHeader
         profile={appState.profile}
         wallet={appState.wallet}
-        onUtilities={() => {}}
-        onOpenWallet={() => {}}
-        onNotifications={() => {}}
       />
 
-      {statusMessage ? (
-        <div className="board-status-banner">{statusMessage}</div>
-      ) : null}
-
-      <section className="board-transition-panel utility-panel">
+      <section
+        className="board-transition-panel"
+        role="status"
+        aria-live="polite"
+      >
+        <img
+          className="board-transition-brand"
+          src="/assets/brand.webp"
+          alt=""
+          width={1536}
+          height={1024}
+          draggable={false}
+        />
         <span className="panel-label">Match Status</span>
         <strong>{title}</strong>
-        <span className="panel-secondary">
-          {statusMessage || "Preparing your table..."}
-        </span>
+        <p className="panel-secondary">{resolvedStatus}</p>
+        <progress
+          className="board-transition-progress"
+          aria-label={title}
+        />
       </section>
     </AppFrame>
   );
@@ -6796,7 +6825,12 @@ function ConfirmDialog({
   );
 }
 
-function MissTurnWarningToast({ isOpen, onClose }) {
+function MissTurnWarningToast({
+  isOpen,
+  missedTurns = 1,
+  maxMissedTurns = MAX_MISSED_TURNS,
+  onClose,
+}) {
   useEffect(() => {
     if (!isOpen) {
       return undefined;
@@ -6807,16 +6841,22 @@ function MissTurnWarningToast({ isOpen, onClose }) {
     }, 4500);
 
     return () => window.clearTimeout(timeoutId);
-  }, [isOpen, onClose]);
+  }, [isOpen, missedTurns, onClose]);
 
   if (!isOpen) {
     return null;
   }
 
+  const remainingMisses = Math.max(1, maxMissedTurns - missedTurns);
+  const warningBody =
+    remainingMisses === 1
+      ? "Miss one more turn and you will be removed from the match."
+      : `Miss ${remainingMisses} more turns and you will be removed from the match.`;
+
   return (
     <div className="miss-turn-warning-toast" role="status" aria-live="polite">
-      <strong>Turn missed</strong>
-      <p>Miss one more turn and you will be removed from the match.</p>
+      <strong>{`Turn missed (${missedTurns}/${maxMissedTurns})`}</strong>
+      <p>{warningBody}</p>
       <button
         type="button"
         className="miss-turn-warning-toast-close"
@@ -6885,7 +6925,7 @@ function computeMatchResultSummary(match, winnerId, userPlayerId, userDisplayNam
     isForfeitWin: isVoluntaryForfeit,
     isMissedTurnsForfeit,
     lostByMissedTurns,
-    missedTurns: missedLeave?.missedTurns ?? 2,
+    missedTurns: missedLeave?.missedTurns ?? MAX_MISSED_TURNS,
     removedPlayerName: removedName,
   };
 }
@@ -6936,7 +6976,7 @@ function MatchResultDialog({
       return;
     }
 
-    const turns = summary.missedTurns || 2;
+    const turns = summary.missedTurns || MAX_MISSED_TURNS;
     rememberMatchEndNote({
       roomId: match.roomId,
       roomCode: match.roomTitle,
@@ -7015,9 +7055,11 @@ function MatchResultDialog({
         ) : null}
 
         <div className="match-result-hero">
-          <div className="match-result-crown" aria-hidden="true">
-            {didWin ? "♛" : "✦"}
-          </div>
+          {didWin ? (
+            <div className="match-result-crown" aria-hidden="true">
+              ♛
+            </div>
+          ) : null}
           <div className="match-result-ribbon">
             <strong>
               {didWin
@@ -7325,8 +7367,8 @@ function PrivateRoomLobbyScreen({
         <aside className="lobby-miss-warning" role="note" aria-label="Turn warning">
           <strong>Important</strong>
           <p>
-            If you miss 2 turns in the match, you will be removed and your
-            opponent will win. Stay active and play on time.
+            If you miss {MAX_MISSED_TURNS} turns in the match, you will be
+            removed and your opponent will win. Stay active and play on time.
           </p>
         </aside>
 
@@ -9649,6 +9691,13 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
   }
 
   async function handleConfirmLeaveOnlineRoom() {
+    if (isLeavingOnlineRoomRef.current) {
+      return;
+    }
+
+    setIsLeaveConfirmOpen(false);
+    setIsUtilityOpen(false);
+
     if (!session?.sessionToken) {
       navigateToMenu(router);
       return;
@@ -9656,7 +9705,6 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
 
     try {
       setIsLeavingOnlineRoom(true);
-      setIsUtilityOpen(false);
       isLeavingOnlineRoomRef.current = true;
       setStatusMessage(
         lobbyRoom || !match ? "Leaving lobby..." : "Leaving room...",
@@ -9672,7 +9720,6 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
       }
       hasVisibleLobbyRef.current = false;
       setIsMatchRevealPending(false);
-      setIsLeaveConfirmOpen(false);
       setLobbyRoom(null);
       setMatch(null);
       navigateToMenu(router);

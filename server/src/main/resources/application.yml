@@ -58,7 +58,7 @@ app:
 
   gameplay:
     turn-timeout-seconds: ${APP_GAMEPLAY_TURN_TIMEOUT_SECONDS:30}
-    max-missed-turns: ${APP_GAMEPLAY_MAX_MISSED_TURNS:2}
+    max-missed-turns: ${APP_GAMEPLAY_MAX_MISSED_TURNS:3}
     room-max-players: ${APP_GAMEPLAY_ROOM_MAX_PLAYERS:4}
     online-entry-fee: ${APP_GAMEPLAY_ONLINE_ENTRY_FEE:100}
     lobby-wait-millis: ${APP_GAMEPLAY_LOBBY_WAIT_MILLIS:60000}
