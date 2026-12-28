@@ -25,6 +25,9 @@ import {
 } from "@/app/lib/features";
 import { pickStableBotName } from "@/app/lib/bot-usernames";
 import { Dice3D } from "@/app/components/dice-3d";
+import { SettingsModal } from "@/app/components/settings-modal";
+import { HistoryDrawer } from "@/app/components/history-drawer";
+import { LevelSelectionView } from "@/app/components/level-selection";
 import {
   createPrivateRoom as createPrivateRoomRequest,
   ensureGuestSession,
@@ -3137,11 +3140,28 @@ function normalizePrivateRoomState(room) {
   };
 }
 
+let cachedHydratedGuestState = null;
+const cachedLevelsByPlayerCount = new Map();
+
+function syncCachedGuestState(nextWallet, nextSession = null) {
+  cachedHydratedGuestState = {
+    session: nextSession ?? cachedHydratedGuestState?.session ?? null,
+    wallet: nextWallet ?? cachedHydratedGuestState?.wallet ?? null,
+  };
+}
+
 function useHydratedGuestAppState(baseAppState) {
-  const [session, setSession] = useState(null);
-  const [wallet, setWallet] = useState(baseAppState.wallet);
+  const defaultWalletRef = useRef(baseAppState.wallet);
+  const [session, setSession] = useState(
+    () => cachedHydratedGuestState?.session ?? null,
+  );
+  const [wallet, setWallet] = useState(
+    () => cachedHydratedGuestState?.wallet ?? baseAppState.wallet,
+  );
   const [accessMessage, setAccessMessage] = useState("");
-  const [isBootstrapping, setIsBootstrapping] = useState(true);
+  const [isBootstrapping, setIsBootstrapping] = useState(
+    () => !cachedHydratedGuestState?.session,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -3158,6 +3178,10 @@ function useHydratedGuestAppState(baseAppState) {
 
         setSession(activeSession);
         setAccessMessage("");
+        syncCachedGuestState(
+          cachedHydratedGuestState?.wallet ?? defaultWalletRef.current,
+          activeSession,
+        );
 
         try {
           const walletOverview = await fetchWalletOverview(
@@ -3165,7 +3189,9 @@ function useHydratedGuestAppState(baseAppState) {
           );
 
           if (!cancelled) {
-            setWallet(normalizeWalletResponse(walletOverview));
+            const normalizedWallet = normalizeWalletResponse(walletOverview);
+            setWallet(normalizedWallet);
+            syncCachedGuestState(normalizedWallet, activeSession);
           }
         } catch {}
       } catch (error) {
@@ -3650,8 +3676,13 @@ function ProfileAvatarPickerDialog({
   onClose,
 }) {
   const dialogRef = useRef(null);
+  const onCloseRef = useRef(onClose);
   const titleId = useId();
   const activeOption = resolveUserAvatarOption(selectedAvatarId);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -3681,7 +3712,7 @@ function ProfileAvatarPickerDialog({
       };
       const handlePointerUp = (event) => {
         if (pressedOutside && isOutsideDialog(event)) {
-          onClose();
+          onCloseRef.current?.();
         }
         pressedOutside = false;
       };
@@ -3700,7 +3731,7 @@ function ProfileAvatarPickerDialog({
         dialog.close();
       }
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) {
     return null;
@@ -4417,131 +4448,47 @@ function GameSideDrawer({
 }) {
   const [selectedAvatarId, setSelectedAvatarId] = useSelectedProfileAvatar();
   const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
-
-  useEffect(() => {
-    if (!isOpen || isAvatarPickerOpen) {
-      return undefined;
-    }
-
-    function handleKeyDown(event) {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isAvatarPickerOpen, isOpen, onClose]);
-
-  if (!isOpen) {
-    return null;
-  }
-
   const displayName = profile?.displayName || "Guest Player";
   const activeAvatar = resolveUserAvatarOption(selectedAvatarId);
 
-  return (
-    <div
-      className="game-menu-scrim"
-      role="presentation"
-      onClick={() => {
-        setIsAvatarPickerOpen(false);
-        onClose();
-      }}
-    >
-      <aside
-        className="game-menu-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Game menu"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="game-menu-topbar">
-          <span>Game Menu</span>
-          <button
-            type="button"
-            onClick={() => {
-              setIsAvatarPickerOpen(false);
-              onClose();
-            }}
-            aria-label="Close menu"
-          >
-            <CloseIcon />
-          </button>
-        </div>
+  const handleCloseSettings = useCallback(() => {
+    setIsAvatarPickerOpen(false);
+    onClose();
+  }, [onClose]);
 
-        <button
-          type="button"
-          className="game-menu-profile is-interactive"
-          onClick={() => setIsAvatarPickerOpen(true)}
-          aria-label="Change profile icon"
-        >
+  return (
+    <>
+      <SettingsModal
+        isOpen={isOpen}
+        side="left"
+        title="Settings"
+        displayName={displayName}
+        balanceText={formatCompactNumber(wallet?.availableBalance)}
+        activeAvatar={activeAvatar}
+        avatarElement={
           <UserProfileAvatar
             avatarId={selectedAvatarId}
             displayName={displayName}
+            className="settings-profile-avatar-media"
           />
-          <div>
-            <strong>{displayName}</strong>
-            <span>{formatCompactNumber(wallet.availableBalance)}</span>
-          </div>
-        </button>
-
-        <div className="game-menu-options">
-          <button
-            type="button"
-            className="game-menu-option"
-            onClick={() => setIsAvatarPickerOpen(true)}
-          >
-            <span>Profile Icon</span>
-            <span className="game-menu-avatar-pill">{activeAvatar.label}</span>
-          </button>
-          <button
-            type="button"
-            className="game-menu-option"
-            onClick={() => {
-              setIsAvatarPickerOpen(false);
-              onOpenHistory?.();
-              onClose();
-            }}
-          >
-            History
-          </button>
-          <button
-            type="button"
-            className="game-menu-option game-menu-toggle"
-            onClick={onToggleSound}
-            aria-pressed={isSoundOn}
-          >
-            <span>Sound</span>
-            <span className={`game-sound-switch ${isSoundOn ? "is-on" : ""}`}>
-              <span />
-            </span>
-          </button>
-          {onLeave ? (
-            <button
-              type="button"
-              className="game-menu-option game-menu-leave"
-              onClick={() => {
-                setIsAvatarPickerOpen(false);
-                onClose();
-                onLeave();
-              }}
-            >
-              Leave Room
-            </button>
-          ) : null}
-        </div>
-      </aside>
+        }
+        isSoundOn={isSoundOn}
+        isSubDialogOpen={isAvatarPickerOpen}
+        onClose={handleCloseSettings}
+        onOpenAvatarPicker={() => setIsAvatarPickerOpen(true)}
+        onOpenHistory={onOpenHistory}
+        onToggleSound={onToggleSound}
+        onLeave={onLeave}
+      />
 
       <ProfileAvatarPickerDialog
-        isOpen={isAvatarPickerOpen}
+        isOpen={isOpen && isAvatarPickerOpen}
         displayName={displayName}
         selectedAvatarId={selectedAvatarId}
         onSelectAvatar={setSelectedAvatarId}
         onClose={() => setIsAvatarPickerOpen(false)}
       />
-    </div>
+    </>
   );
 }
 
@@ -4557,253 +4504,64 @@ function HomeSideDrawer({
 }) {
   const [selectedAvatarId, setSelectedAvatarId] = useSelectedProfileAvatar();
   const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
-
-  useEffect(() => {
-    if (!isOpen || isAvatarPickerOpen) {
-      return undefined;
-    }
-
-    function handleKeyDown(event) {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isAvatarPickerOpen, isOpen, onClose]);
-
-  if (!isOpen) {
-    return null;
-  }
-
   const displayName = profile?.displayName || "Guest Player";
   const activeAvatar = resolveUserAvatarOption(selectedAvatarId);
+  const launchCloseUrl = getLaunchCloseUrl();
+
+  const handleCloseSettings = useCallback(() => {
+    setIsAvatarPickerOpen(false);
+    onClose();
+  }, [onClose]);
 
   return (
-    <div
-      className="game-menu-scrim home-menu-scrim"
-      role="presentation"
-      onClick={() => {
-        setIsAvatarPickerOpen(false);
-        onClose();
-      }}
-    >
-      <aside
-        className="game-menu-drawer home-menu-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Home settings"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="game-menu-topbar">
-          <span>Settings</span>
-          <button
-            type="button"
-            onClick={() => {
-              setIsAvatarPickerOpen(false);
-              onClose();
-            }}
-            aria-label="Close settings"
-          >
-            <CloseIcon />
-          </button>
-        </div>
-
-        <button
-          type="button"
-          className="game-menu-profile is-interactive"
-          onClick={() => setIsAvatarPickerOpen(true)}
-          aria-label="Change profile icon"
-        >
+    <>
+      <SettingsModal
+        isOpen={isOpen}
+        title="Settings"
+        displayName={displayName}
+        balanceText={formatCompactNumber(wallet?.availableBalance)}
+        activeAvatar={activeAvatar}
+        avatarElement={
           <UserProfileAvatar
             avatarId={selectedAvatarId}
             displayName={displayName}
+            className="settings-profile-avatar-media"
           />
-          <div>
-            <strong>{displayName}</strong>
-            <span>{formatCompactNumber(wallet.availableBalance)}</span>
-          </div>
-        </button>
-
-        <div className="game-menu-options">
-          <button
-            type="button"
-            className="game-menu-option"
-            onClick={() => setIsAvatarPickerOpen(true)}
-          >
-            <span>Profile Icon</span>
-            <span className="game-menu-avatar-pill">{activeAvatar.label}</span>
-          </button>
-          <button
-            type="button"
-            className="game-menu-option"
-            onClick={() => {
-              setIsAvatarPickerOpen(false);
-              onOpenHistory?.();
-              onClose();
-            }}
-          >
-            History
-          </button>
-          <button
-            type="button"
-            className="game-menu-option game-menu-toggle"
-            onClick={onToggleSound}
-            aria-pressed={isSoundOn}
-          >
-            <span>Sound</span>
-            <span className={`game-sound-switch ${isSoundOn ? "is-on" : ""}`}>
-              <span />
-            </span>
-          </button>
-          <button
-            type="button"
-            className="game-menu-option"
-            onClick={() => {
-              setIsAvatarPickerOpen(false);
-              onStartMode?.("online2");
-              onClose();
-            }}
-          >
-            2 Player
-          </button>
-          <button
-            type="button"
-            className="game-menu-option"
-            onClick={() => {
-              setIsAvatarPickerOpen(false);
-              onStartMode?.("online4");
-              onClose();
-            }}
-          >
-            4 Player
-          </button>
-          {getLaunchCloseUrl() ? (
-            <button
-              type="button"
-              className="game-menu-option"
-              onClick={() => {
-                setIsAvatarPickerOpen(false);
-                onClose();
-                exitGame(getLaunchCloseUrl());
-              }}
-            >
-              Exit Game
-            </button>
-          ) : null}
-        </div>
-      </aside>
+        }
+        isSoundOn={isSoundOn}
+        isSubDialogOpen={isAvatarPickerOpen}
+        onClose={handleCloseSettings}
+        onOpenAvatarPicker={() => setIsAvatarPickerOpen(true)}
+        onOpenHistory={onOpenHistory}
+        onToggleSound={onToggleSound}
+        onStartMode={onStartMode}
+        onExitGame={
+          launchCloseUrl ? () => exitGame(launchCloseUrl) : undefined
+        }
+      />
 
       <ProfileAvatarPickerDialog
-        isOpen={isAvatarPickerOpen}
+        isOpen={isOpen && isAvatarPickerOpen}
         displayName={displayName}
         selectedAvatarId={selectedAvatarId}
         onSelectAvatar={setSelectedAvatarId}
         onClose={() => setIsAvatarPickerOpen(false)}
       />
-    </div>
+    </>
   );
 }
 
-function HistorySideDrawer({ isOpen, history = [], onClose }) {
-  useEffect(() => {
-    if (!isOpen) {
-      return undefined;
-    }
-
-    function handleKeyDown(event) {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) {
-    return null;
-  }
-
+function HistorySideDrawer({ isOpen, history = [], isLoading = false, onClose }) {
   return (
-    <div
-      className="game-menu-scrim home-menu-scrim"
-      role="presentation"
-      onClick={onClose}
-    >
-      <aside
-        className="game-menu-drawer home-menu-drawer history-menu-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Match history"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="game-menu-topbar">
-          <span>History</span>
-          <button type="button" onClick={onClose} aria-label="Close history">
-            <CloseIcon />
-          </button>
-        </div>
-
-        <div className="history-drawer-list">
-          {history.length ? (
-            history.map((item) => {
-              const roomLabel =
-                item.roomLabel || formatRoomIdLabel(item.roomId || item.room);
-              const roundId = item.roundId || item.roomId || item.room || roomLabel;
-              const endNote =
-                item.reason
-                  ? null
-                  : getMatchEndNoteForRoom(item.roomId || item.room) ||
-                    (roomLabel ? getMatchEndNoteForRoom(roomLabel) : null);
-              const title = endNote?.title || item.title || item.outcome;
-              const outcome = endNote?.outcome || item.outcome;
-              const reason = item.reason || endNote?.reason || null;
-
-              return (
-                <article key={item.id} className="history-drawer-card">
-                  <div className="history-drawer-copy">
-                    <strong>{title}</strong>
-                    {reason ? (
-                      <span className="history-drawer-reason">{reason}</span>
-                    ) : null}
-                    {roundId ? (
-                      <span
-                        className="history-drawer-room"
-                        style={{ wordBreak: "break-all" }}
-                      >
-                        Bet ID: {roundId}
-                      </span>
-                    ) : null}
-                    <span className="history-drawer-date">
-                      {item.date || item.when}
-                    </span>
-                  </div>
-                  <div className="history-drawer-result">
-                    <span>{outcome}</span>
-                    <strong
-                      className={
-                        item.delta >= 0 ? "delta-positive" : "delta-negative"
-                      }
-                    >
-                      {item.delta >= 0 ? "+" : "-"}
-                      {formatCurrency(Math.abs(item.amount ?? item.delta ?? 0))}
-                    </strong>
-                  </div>
-                </article>
-              );
-            })
-          ) : (
-            <div className="history-drawer-empty">
-              No entry fees or winnings yet.
-            </div>
-          )}
-        </div>
-      </aside>
-    </div>
+    <HistoryDrawer
+      isOpen={isOpen}
+      history={history}
+      isLoading={isLoading}
+      onClose={onClose}
+      formatCurrency={formatCurrency}
+      formatRoomIdLabel={formatRoomIdLabel}
+      getMatchEndNoteForRoom={getMatchEndNoteForRoom}
+    />
   );
 }
 
@@ -7454,8 +7212,17 @@ function withOperatorLaunchParams(href) {
   return `${path}?${nextParams.toString()}${hash ? `#${hash}` : ""}`;
 }
 
-function navigateToHref(router, href, { replace = false } = {}) {
+function navigateToHref(router, href, { replace = false, scroll = true } = {}) {
   const nextHref = withOperatorLaunchParams(href);
+
+  if (router) {
+    if (replace) {
+      router.replace(nextHref, { scroll });
+    } else {
+      router.push(nextHref, { scroll });
+    }
+    return;
+  }
 
   if (typeof window !== "undefined") {
     if (replace) {
@@ -7463,25 +7230,19 @@ function navigateToHref(router, href, { replace = false } = {}) {
     } else {
       window.location.assign(nextHref);
     }
-    return;
-  }
-
-  if (replace) {
-    router.replace(nextHref);
-  } else {
-    router.push(nextHref);
   }
 }
 
 function navigateToMenu(router) {
-  // Always replace so browser Back does not re-enter /play/* and auto-start a match.
-  // Prefer a hard navigation so leave/lobby exits never leave the player stuck on /play/*.
+  // Replace history entry so browser Back does not re-enter /play/* and auto-start a match.
   const homeHref = withOperatorLaunchParams(PANEL_ROUTES.menu);
-  if (typeof window !== "undefined") {
-    window.location.replace(homeHref);
+  if (router?.replace) {
+    router.replace(homeHref);
     return;
   }
-  router?.replace?.(homeHref);
+  if (typeof window !== "undefined") {
+    window.location.replace(homeHref);
+  }
 }
 
 function resolveLudoExitUrl() {
@@ -7882,7 +7643,9 @@ function PrivateRoomPageShell({ appState }) {
       try {
         const walletOverview = await fetchWalletOverview(sessionToken);
         if (!cancelled) {
-          setWallet(normalizeWalletResponse(walletOverview));
+          const nextWallet = normalizeWalletResponse(walletOverview);
+          setWallet(nextWallet);
+          syncCachedGuestState(nextWallet);
         }
       } catch {}
     }
@@ -8065,7 +7828,9 @@ function PrivateRoomPageShell({ appState }) {
       try {
         const walletOverview = await fetchWalletOverview(sessionToken);
         if (!cancelled) {
-          setWallet(normalizeWalletResponse(walletOverview));
+          const nextWallet = normalizeWalletResponse(walletOverview);
+          setWallet(nextWallet);
+          syncCachedGuestState(nextWallet);
         }
       } catch {}
     }
@@ -8134,7 +7899,9 @@ function PrivateRoomPageShell({ appState }) {
         const walletOverview = await fetchWalletOverview(session.sessionToken);
 
         if (!cancelled) {
-          setWallet(normalizeWalletResponse(walletOverview));
+          const nextWallet = normalizeWalletResponse(walletOverview);
+          setWallet(nextWallet);
+          syncCachedGuestState(nextWallet);
         }
       } catch {}
     }
@@ -8625,53 +8392,79 @@ function OnlineLevelSelectScreen({
   onSwitchPlayers,
   onGoHome,
 }) {
-  const [levels, setLevels] = useState([]);
-  const [wallet, setWallet] = useState(appState.wallet);
-  const [isLoading, setIsLoading] = useState(true);
+  const [levelsByMode, setLevelsByMode] = useState(() => ({
+    2: cachedLevelsByPlayerCount.get(2) ?? null,
+    4: cachedLevelsByPlayerCount.get(4) ?? null,
+  }));
+  const [wallet, setWallet] = useState(
+    () => cachedHydratedGuestState?.wallet ?? appState.wallet,
+  );
   const [errorMessage, setErrorMessage] = useState("");
   const [noticeMessage, setNoticeMessage] = useState("");
+  const levels = levelsByMode[maxPlayers] ?? [];
+  const isLoading = levelsByMode[maxPlayers] === null && !errorMessage;
 
   useEffect(() => {
     let cancelled = false;
 
-    async function load() {
-      setIsLoading(true);
+    async function loadLevels() {
       setErrorMessage("");
       setNoticeMessage("");
       try {
-        const [levelsPayload, sessionResult] = await Promise.all([
-          fetchGameLevels(maxPlayers),
-          ensureGuestSession(appState.profile.displayName).catch(() => null),
-        ]);
+        const levelsPayload = await fetchGameLevels(maxPlayers);
+        const nextLevels = Array.isArray(levelsPayload?.levels)
+          ? levelsPayload.levels
+          : [];
 
+        cachedLevelsByPlayerCount.set(maxPlayers, nextLevels);
         if (!cancelled) {
-          setLevels(Array.isArray(levelsPayload?.levels) ? levelsPayload.levels : []);
-        }
-
-        if (sessionResult?.sessionToken) {
-          try {
-            const overview = await fetchWalletOverview(sessionResult.sessionToken);
-            if (!cancelled) {
-              setWallet(normalizeWalletResponse(overview));
-            }
-          } catch {}
+          setLevelsByMode((current) => ({
+            ...current,
+            [maxPlayers]: nextLevels,
+          }));
         }
       } catch (error) {
         if (!cancelled) {
           setErrorMessage(error.message || "Unable to load game levels.");
         }
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
       }
     }
 
-    load();
+    loadLevels();
     return () => {
       cancelled = true;
     };
-  }, [appState.profile.displayName, maxPlayers]);
+  }, [maxPlayers]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadWallet() {
+      try {
+        const sessionResult = await ensureGuestSession(
+          appState.profile.displayName,
+        ).catch(() => null);
+        if (!sessionResult?.sessionToken || cancelled) {
+          return;
+        }
+
+        const overview = await fetchWalletOverview(sessionResult.sessionToken);
+        if (!cancelled) {
+          const normalizedWallet = normalizeWalletResponse(overview);
+          setWallet(normalizedWallet);
+          cachedHydratedGuestState = {
+            session: sessionResult,
+            wallet: normalizedWallet,
+          };
+        }
+      } catch {}
+    }
+
+    loadWallet();
+    return () => {
+      cancelled = true;
+    };
+  }, [appState.profile.displayName]);
 
   function handleJoinClick(level) {
     const balance = Number(wallet?.availableBalance ?? 0);
@@ -8686,137 +8479,19 @@ function OnlineLevelSelectScreen({
   }
 
   return (
-    <main className="viewport-shell">
-      <section className="portrait-device level-select-page">
-        <header className="level-select-header">
-          <div className="level-select-brand">
-            <img
-              src="/assets/brand.webp"
-              alt="Ludo"
-              className="level-select-logo"
-              draggable={false}
-            />
-          </div>
-
-          <div className="level-select-wallet" aria-label="Wallet balance">
-            <span className="level-select-wallet-icon" aria-hidden="true">
-              <WalletIcon />
-            </span>
-            <span className="level-select-wallet-value">
-              {formatWalletBalancePill(wallet?.availableBalance)}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            className="level-select-home-button"
-            onClick={onGoHome}
-            aria-label="Back to home"
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3 10.5L12 3l9 7.5" />
-              <path d="M5.5 9.5V20a1 1 0 0 0 1 1h4v-6h3v6h4a1 1 0 0 0 1-1V9.5" />
-            </svg>
-          </button>
-        </header>
-
-        <div className="level-select-mode-bar" role="tablist" aria-label="Player mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={maxPlayers === 2}
-            className={`level-select-mode-pill ${maxPlayers === 2 ? "is-active" : ""}`}
-            onClick={() => onSwitchPlayers(2)}
-          >
-            2 Player
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={maxPlayers === 4}
-            className={`level-select-mode-pill ${maxPlayers === 4 ? "is-active" : ""}`}
-            onClick={() => onSwitchPlayers(4)}
-          >
-            4 Player
-          </button>
-        </div>
-
-        {noticeMessage ? (
-          <div className="level-select-banner is-warning" role="alert">
-            {noticeMessage}
-          </div>
-        ) : null}
-
-        {errorMessage ? (
-          <div className="level-select-banner is-error" role="alert">
-            {errorMessage}
-          </div>
-        ) : null}
-
-        <div className="level-select-list">
-          {isLoading ? (
-            <div className="level-select-empty">Loading levels…</div>
-          ) : levels.length === 0 ? (
-            <div className="level-select-empty">
-              No {maxPlayers}-player levels are available right now.
-            </div>
-          ) : (
-            levels.map((level) => {
-              const prizePool =
-                level.prizePool ??
-                (maxPlayers === 2 ? level.prizePool2p : level.prizePool4p) ??
-                level.entryFee * maxPlayers;
-              return (
-                <article
-                  key={level.id}
-                  className="level-card level-card-blue"
-                >
-                  <div className="level-card-left">
-                    <h2 className="level-card-title">{level.name}</h2>
-                    <div className="level-card-entry-pill">
-                      <CoinChipIcon className="level-card-coin" />
-                      <div className="level-card-entry-copy">
-                        <span className="level-card-entry-label">Entry Fees</span>
-                        <strong className="level-card-entry-value">
-                          {formatLevelRupees(level.entryFee)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="level-card-right">
-                    <div className="level-card-prize">
-                      <span className="level-card-prize-label">Prize Pool</span>
-                      <strong className="level-card-prize-value">
-                        {formatLevelRupees(prizePool)}
-                      </strong>
-                    </div>
-                    <button
-                      type="button"
-                      className="level-card-join-button"
-                      onClick={() => handleJoinClick(level)}
-                    >
-                      <span>JOIN NOW</span>
-                      <span className="level-card-join-arrow" aria-hidden="true">
-                        <svg viewBox="0 0 16 16" fill="none">
-                          <path
-                            d="M6 3.5L10.5 8L6 12.5"
-                            stroke="currentColor"
-                            strokeWidth="2.4"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </span>
-                    </button>
-                  </div>
-                </article>
-              );
-            })
-          )}
-        </div>
-      </section>
-    </main>
+    <LevelSelectionView
+      maxPlayers={maxPlayers}
+      walletBalanceText={formatWalletBalancePill(wallet?.availableBalance)}
+      walletIcon={<WalletIcon />}
+      levels={levels}
+      isLoading={isLoading}
+      noticeMessage={noticeMessage}
+      errorMessage={errorMessage}
+      formatRupees={formatLevelRupees}
+      onSwitchPlayers={onSwitchPlayers}
+      onGoHome={onGoHome}
+      onJoinLevel={handleJoinClick}
+    />
   );
 }
 
@@ -8840,8 +8515,12 @@ export function OnlineLevelsPageShell({ appState = mockBootState }) {
         );
       }}
       onSwitchPlayers={(nextPlayers) => {
+        if (nextPlayers === maxPlayers) {
+          return;
+        }
         navigateToHref(router, `/levels/?players=${nextPlayers}`, {
           replace: true,
+          scroll: false,
         });
       }}
       onGoHome={() => navigateToMenu(router)}
@@ -9094,7 +8773,9 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
       try {
         const walletOverview = await fetchWalletOverview(sessionToken);
         if (!cancelled) {
-          setWallet(normalizeWalletResponse(walletOverview));
+          const nextWallet = normalizeWalletResponse(walletOverview);
+          setWallet(nextWallet);
+          syncCachedGuestState(nextWallet);
         }
       } catch {}
     }
@@ -9436,7 +9117,9 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
         const walletOverview = await fetchWalletOverview(session.sessionToken);
 
         if (!cancelled) {
-          setWallet(normalizeWalletResponse(walletOverview));
+          const nextWallet = normalizeWalletResponse(walletOverview);
+          setWallet(nextWallet);
+          syncCachedGuestState(nextWallet);
         }
       } catch {}
     }
@@ -9717,6 +9400,27 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
       if (revealTimeoutRef.current) {
         window.clearTimeout(revealTimeoutRef.current);
         revealTimeoutRef.current = null;
+      }
+      if (lobbyPollTimeoutRef.current) {
+        window.clearTimeout(lobbyPollTimeoutRef.current);
+        lobbyPollTimeoutRef.current = null;
+      }
+      if (reconnectTimeoutRef.current) {
+        window.clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (moveSyncTimeoutRef.current) {
+        window.clearTimeout(moveSyncTimeoutRef.current);
+        moveSyncTimeoutRef.current = null;
+      }
+      if (socketRef.current) {
+        const socket = socketRef.current;
+        socketRef.current = null;
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        socket.close();
       }
       hasVisibleLobbyRef.current = false;
       setIsMatchRevealPending(false);

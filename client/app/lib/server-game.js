@@ -320,6 +320,17 @@ function normalizeWalletTransaction(transaction) {
   };
 }
 
+const PLAYER_HISTORY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isWithinPlayerHistoryWindow(createdAt) {
+  const timestamp = createdAt ? new Date(createdAt).getTime() : Number.NaN;
+  if (!Number.isFinite(timestamp)) {
+    return false;
+  }
+
+  return Date.now() - timestamp <= PLAYER_HISTORY_WINDOW_MS;
+}
+
 const HISTORY_VISIBLE_TYPES = new Set([
   "ROOM_RESERVATION",
   "MATCH_PAYOUT",
@@ -625,7 +636,11 @@ export function normalizeWalletResponse(walletResponse) {
     transactions,
     history: walletResponse.transactions
       .map(normalizeWalletHistoryItem)
-      .filter((item) => HISTORY_VISIBLE_TYPES.has(item.type)),
+      .filter(
+        (item) =>
+          HISTORY_VISIBLE_TYPES.has(item.type) &&
+          isWithinPlayerHistoryWindow(item.createdAt),
+      ),
   };
 }
 

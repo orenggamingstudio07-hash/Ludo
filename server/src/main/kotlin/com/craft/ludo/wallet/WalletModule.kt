@@ -207,6 +207,11 @@ interface WalletAccountRepository : ReactiveMongoRepository<WalletAccountDocumen
 
 interface WalletTransactionRepository : ReactiveMongoRepository<WalletTransactionDocument, String> {
     fun findByUserId(userId: String, sort: Sort): Flux<WalletTransactionDocument>
+    fun findByUserIdAndCreatedAtGreaterThanEqual(
+        userId: String,
+        since: Instant,
+        sort: Sort,
+    ): Flux<WalletTransactionDocument>
     fun existsByUserId(userId: String): Mono<Boolean>
     fun findFirstByUserIdAndTypeAndReferenceIdOrderByCreatedAtDesc(
         userId: String,
@@ -419,25 +424,27 @@ class WalletService(
     }
 
     fun getOverview(userId: String, platformSessionToken: String? = null): Mono<WalletOverviewResponse> {
+        val historyCutoff = Instant.now(clock).minus(Duration.ofDays(7))
         return refreshOperatorWalletBalance(userId, platformSessionToken)
             .onErrorResume { error -> recoverWalletOverviewAccount(userId, error) }
             .switchIfEmpty(recoverWalletOverviewAccount(userId))
             .flatMap { account ->
-            walletTransactionRepository.findByUserId(
-                userId,
-                Sort.by(Sort.Direction.DESC, "createdAt"),
-            )
-                .collectList()
-                .map { transactions ->
-                    WalletOverviewResponse(
-                        userId = userId,
-                        currency = account.currency,
-                        availableBalance = account.availableBalance,
-                        reservedBalance = account.reservedBalance,
-                        transactions = transactions,
-                    )
-                }
-        }
+                walletTransactionRepository.findByUserIdAndCreatedAtGreaterThanEqual(
+                    userId,
+                    historyCutoff,
+                    Sort.by(Sort.Direction.DESC, "createdAt"),
+                )
+                    .collectList()
+                    .map { transactions ->
+                        WalletOverviewResponse(
+                            userId = userId,
+                            currency = account.currency,
+                            availableBalance = account.availableBalance,
+                            reservedBalance = account.reservedBalance,
+                            transactions = transactions,
+                        )
+                    }
+            }
     }
 
     /**
