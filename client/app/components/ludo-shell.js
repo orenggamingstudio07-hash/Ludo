@@ -2,7 +2,15 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -327,6 +335,7 @@ const ONLINE_SOCKET_RECONNECT_DELAY_MS = 1500;
 const ONLINE_LOBBY_POLL_MS = 2000;
 const ONLINE_LOBBY_FAST_POLL_MS = 1000;
 const ONLINE_LOBBY_BOT_FILL_POLL_MS = 1000;
+const ONLINE_LOBBY_BOT_REVEAL_MS = 1600;
 // Must exceed server hung/recovery windows (12s hung claim, 15s full recovery)
 // so the client does not leave mid fee-debit and undo an in-flight bot start.
 const ONLINE_LOBBY_STUCK_STARTING_MS = 20000;
@@ -3340,6 +3349,20 @@ function MenuIcon(props) {
   );
 }
 
+function CoinChipIcon({ className = "" }) {
+  return (
+    <img
+      src="/assets/coin-chip.webp"
+      alt=""
+      aria-hidden="true"
+      className={`coin-chip-asset ${className}`.trim()}
+      width={256}
+      height={256}
+      draggable={false}
+    />
+  );
+}
+
 function WalletIcon(props) {
   return (
     <svg
@@ -3449,6 +3472,329 @@ function HeaderActionButton({
   );
 }
 
+const PROFILE_AVATAR_STORAGE_KEY = "ludo-profile-avatar-id";
+const PROFILE_AVATAR_CHANGE_EVENT = "ludo-profile-avatar-changed";
+const DEFAULT_USER_AVATAR_ID = "leo";
+
+const LOBBY_OPPONENT_AVATARS = [
+  {
+    id: "leo",
+    label: "Leo",
+    src: "/assets/avatars/leo.webp",
+  },
+  {
+    id: "maya",
+    label: "Maya",
+    src: "/assets/avatars/maya.webp",
+  },
+  {
+    id: "dev",
+    label: "Dev",
+    src: "/assets/avatars/dev.webp",
+  },
+  {
+    id: "zara",
+    label: "Zara",
+    src: "/assets/avatars/zara.webp",
+  },
+  {
+    id: "sam",
+    label: "Sam",
+    src: "/assets/avatars/sam.webp",
+  },
+  {
+    id: "rohan",
+    label: "Rohan",
+    src: "/assets/avatars/rohan.webp",
+  },
+];
+
+const USER_PROFILE_AVATAR_OPTIONS = LOBBY_OPPONENT_AVATARS;
+
+const USER_PROFILE_AVATAR_MAP = new Map(
+  USER_PROFILE_AVATAR_OPTIONS.map((option) => [option.id, option]),
+);
+
+function resolveUserAvatarOption(avatarId) {
+  return (
+    USER_PROFILE_AVATAR_MAP.get(avatarId) ?? USER_PROFILE_AVATAR_OPTIONS[0]
+  );
+}
+
+function subscribeProfileAvatar(callback) {
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+
+  const handleChange = () => callback();
+  window.addEventListener("storage", handleChange);
+  window.addEventListener(PROFILE_AVATAR_CHANGE_EVENT, handleChange);
+
+  return () => {
+    window.removeEventListener("storage", handleChange);
+    window.removeEventListener(PROFILE_AVATAR_CHANGE_EVENT, handleChange);
+  };
+}
+
+function getProfileAvatarSnapshot() {
+  if (typeof window === "undefined") {
+    return DEFAULT_USER_AVATAR_ID;
+  }
+
+  try {
+    const stored = window.localStorage.getItem(PROFILE_AVATAR_STORAGE_KEY);
+    return stored && USER_PROFILE_AVATAR_MAP.has(stored)
+      ? stored
+      : DEFAULT_USER_AVATAR_ID;
+  } catch {
+    return DEFAULT_USER_AVATAR_ID;
+  }
+}
+
+function getServerProfileAvatarSnapshot() {
+  return DEFAULT_USER_AVATAR_ID;
+}
+
+function useSelectedProfileAvatar() {
+  const selectedAvatarId = useSyncExternalStore(
+    subscribeProfileAvatar,
+    getProfileAvatarSnapshot,
+    getServerProfileAvatarSnapshot,
+  );
+
+  const setSelectedAvatarId = useCallback((nextAvatarId) => {
+    const resolvedId = USER_PROFILE_AVATAR_MAP.has(nextAvatarId)
+      ? nextAvatarId
+      : DEFAULT_USER_AVATAR_ID;
+
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(PROFILE_AVATAR_STORAGE_KEY, resolvedId);
+      } catch {}
+      window.dispatchEvent(new CustomEvent(PROFILE_AVATAR_CHANGE_EVENT));
+    }
+  }, []);
+
+  return [selectedAvatarId, setSelectedAvatarId];
+}
+
+function hashLobbySeed(seed) {
+  const text = String(seed || "lobby");
+  let hash = 2166136261;
+
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  return hash >>> 0;
+}
+
+function rotateLobbyAvatars(seed, slotIndex) {
+  const total = LOBBY_OPPONENT_AVATARS.length;
+  const startOffset =
+    (hashLobbySeed(`${seed}:${slotIndex}`) + slotIndex * 2) % total;
+
+  return Array.from(
+    { length: total },
+    (_, index) => LOBBY_OPPONENT_AVATARS[(startOffset + index) % total],
+  );
+}
+
+function selectMatchedLobbyAvatar(orderedAvatars) {
+  return orderedAvatars[1] ?? orderedAvatars[0];
+}
+
+function resolveOpponentAvatarOption(seed, slotIndex = 0) {
+  return selectMatchedLobbyAvatar(rotateLobbyAvatars(seed, slotIndex));
+}
+
+function LobbyAvatarRound({ avatar, alt = "" }) {
+  return (
+    <span className="lobby-slot-avatar-circle">
+      <img
+        src={avatar.src}
+        alt={alt}
+        width={256}
+        height={256}
+        draggable={false}
+      />
+    </span>
+  );
+}
+
+function UserProfileAvatar({
+  avatarId,
+  displayName = "Guest Player",
+  className = "",
+}) {
+  const option = resolveUserAvatarOption(avatarId);
+
+  return (
+    <span className={`user-profile-custom-avatar ${className}`.trim()}>
+      <LobbyAvatarRound avatar={option} alt={`${displayName} profile`} />
+    </span>
+  );
+}
+
+function ProfileAvatarPickerDialog({
+  isOpen,
+  displayName = "Guest Player",
+  selectedAvatarId,
+  onSelectAvatar,
+  onClose,
+}) {
+  const dialogRef = useRef(null);
+  const titleId = useId();
+  const activeOption = resolveUserAvatarOption(selectedAvatarId);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !isOpen) {
+      return undefined;
+    }
+
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+
+    // Fallback light-dismiss for browsers lacking native closedby="any" support.
+    let cleanupFallback = null;
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const isOutsideDialog = (event) => {
+        const rect = dialog.getBoundingClientRect();
+        return (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        );
+      };
+      const handlePointerDown = (event) => {
+        pressedOutside = isOutsideDialog(event);
+      };
+      const handlePointerUp = (event) => {
+        if (pressedOutside && isOutsideDialog(event)) {
+          onClose();
+        }
+        pressedOutside = false;
+      };
+      dialog.addEventListener("pointerdown", handlePointerDown);
+      dialog.addEventListener("pointerup", handlePointerUp);
+      cleanupFallback = () => {
+        dialog.removeEventListener("pointerdown", handlePointerDown);
+        dialog.removeEventListener("pointerup", handlePointerUp);
+      };
+    }
+
+    return () => {
+      cleanupFallback?.();
+      if (dialog.open) {
+        dialog.returnValue = "";
+        dialog.close();
+      }
+    };
+  }, [isOpen, onClose]);
+
+  if (!isOpen) {
+    return null;
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      closedby="any"
+      className="profile-avatar-dialog"
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClose={() => {
+        if (dialogRef.current) {
+          dialogRef.current.returnValue = "";
+        }
+        onClose();
+      }}
+    >
+      <div className="profile-avatar-card">
+        <header className="profile-avatar-header">
+          <div>
+            <span className="panel-label">Profile Icon</span>
+            <h1 id={titleId} className="profile-avatar-title">
+              Choose Avatar
+            </h1>
+          </div>
+          <button
+            type="button"
+            className="home-room-modal-close"
+            onClick={onClose}
+            aria-label="Close profile icon picker"
+            autoFocus
+          >
+            <CloseIcon />
+          </button>
+        </header>
+
+        <div className="profile-avatar-preview">
+          <div className="profile-avatar-preview-badge">
+            <UserProfileAvatar
+              avatarId={activeOption.id}
+              displayName={displayName}
+              className="profile-avatar-preview-img"
+            />
+          </div>
+          <div className="profile-avatar-preview-copy">
+            <strong>{displayName}</strong>
+            <span>Selected icon: {activeOption.label}</span>
+          </div>
+        </div>
+
+        <div className="profile-avatar-grid" role="group" aria-label="Profile icons">
+          {USER_PROFILE_AVATAR_OPTIONS.map((option) => {
+            const isSelected = option.id === activeOption.id;
+
+            return (
+              <button
+                key={option.id}
+                type="button"
+                className={`profile-avatar-option ${isSelected ? "is-selected" : ""}`}
+                aria-pressed={isSelected}
+                onClick={() => onSelectAvatar(option.id)}
+              >
+                <span className="profile-avatar-option-thumb">
+                  <UserProfileAvatar
+                    avatarId={option.id}
+                    displayName={option.label}
+                    className="profile-avatar-option-visual"
+                  />
+                  {isSelected ? (
+                    <span className="profile-avatar-check" aria-hidden="true">
+                      ✓
+                    </span>
+                  ) : null}
+                </span>
+                <span className="profile-avatar-option-label">
+                  {option.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          className="profile-avatar-done-button"
+          onClick={onClose}
+        >
+          Done
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 function MainHeader({
   profile,
   wallet,
@@ -3457,66 +3803,68 @@ function MainHeader({
   onUtilities,
 }) {
   const displayName = profile?.displayName || "Guest Player";
-  const profileLevel = 3;
+  const [selectedAvatarId, setSelectedAvatarId] = useSelectedProfileAvatar();
+  const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
 
   return (
-    <header className="main-header-bar">
-      <div className="main-header-avatar-shell">
-        <img
-          className="main-header-avatar"
-          src="/assets/ProfileMain.png"
-          alt={`${displayName} profile`}
-          width={180}
-          height={176}
-          draggable={false}
-        />
-        <div
-          className="main-header-rank-badge"
-          aria-label={`Profile level ${profileLevel}`}
+    <>
+      <header className="main-header-bar">
+        <button
+          type="button"
+          className="main-header-avatar-trigger"
+          onClick={() => setIsAvatarPickerOpen(true)}
+          aria-label={`Change profile icon for ${displayName}`}
         >
-          <img
-            src="/assets/ProfileStarIcon.png"
-            alt=""
-            width={60}
-            height={60}
-            draggable={false}
-          />
-          <span>{profileLevel}</span>
-        </div>
-      </div>
+          <div className="main-header-avatar-shell">
+            <UserProfileAvatar
+              avatarId={selectedAvatarId}
+              displayName={displayName}
+              className="main-header-avatar"
+            />
+          </div>
+        </button>
 
-      <strong className="main-header-name">{displayName}</strong>
+        <strong className="main-header-name">{displayName}</strong>
 
-      <button
-        type="button"
-        className="main-header-wallet"
-        onClick={onOpenWallet}
-        aria-label={`Open wallet. Balance ${formatCompactNumber(wallet.availableBalance)}`}
-        disabled={!onOpenWallet}
-      >
-        <span className="main-header-wallet-icon" aria-hidden="true">
-          <WalletIcon />
-        </span>
-        <span className="main-header-wallet-value">
-          {formatCompactNumber(wallet.availableBalance)}
-        </span>
-      </button>
+        <button
+          type="button"
+          className="main-header-wallet"
+          onClick={onOpenWallet}
+          aria-label={`Open wallet. Balance ${formatCompactNumber(wallet.availableBalance)}`}
+          disabled={!onOpenWallet}
+        >
+          <span className="main-header-wallet-icon" aria-hidden="true">
+            <WalletIcon />
+          </span>
+          <span className="main-header-wallet-value">
+            {formatCompactNumber(wallet.availableBalance)}
+          </span>
+        </button>
 
-      <HeaderActionButton
-        icon={<NotificationsIcon />}
-        label="Open notifications"
-        onClick={onNotifications}
-        className="main-header-action-bell"
-      />
-      {onUtilities ? (
         <HeaderActionButton
-          icon={<SettingIcon />}
-          label="Open settings"
-          onClick={onUtilities}
-          className="is-settings"
+          icon={<NotificationsIcon />}
+          label="Open notifications"
+          onClick={onNotifications}
+          className="main-header-action-bell"
         />
-      ) : null}
-    </header>
+        {onUtilities ? (
+          <HeaderActionButton
+            icon={<SettingIcon />}
+            label="Open settings"
+            onClick={onUtilities}
+            className="is-settings"
+          />
+        ) : null}
+      </header>
+
+      <ProfileAvatarPickerDialog
+        isOpen={isAvatarPickerOpen}
+        displayName={displayName}
+        selectedAvatarId={selectedAvatarId}
+        onSelectAvatar={setSelectedAvatarId}
+        onClose={() => setIsAvatarPickerOpen(false)}
+      />
+    </>
   );
 }
 
@@ -4062,8 +4410,11 @@ function GameSideDrawer({
   onOpenHistory,
   onLeave,
 }) {
+  const [selectedAvatarId, setSelectedAvatarId] = useSelectedProfileAvatar();
+  const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
+
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || isAvatarPickerOpen) {
       return undefined;
     }
 
@@ -4076,16 +4427,24 @@ function GameSideDrawer({
     window.addEventListener("keydown", handleKeyDown);
 
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isAvatarPickerOpen, isOpen, onClose]);
 
   if (!isOpen) {
     return null;
   }
 
   const displayName = profile?.displayName || "Guest Player";
+  const activeAvatar = resolveUserAvatarOption(selectedAvatarId);
 
   return (
-    <div className="game-menu-scrim" role="presentation" onClick={onClose}>
+    <div
+      className="game-menu-scrim"
+      role="presentation"
+      onClick={() => {
+        setIsAvatarPickerOpen(false);
+        onClose();
+      }}
+    >
       <aside
         className="game-menu-drawer"
         role="dialog"
@@ -4095,30 +4454,48 @@ function GameSideDrawer({
       >
         <div className="game-menu-topbar">
           <span>Game Menu</span>
-          <button type="button" onClick={onClose} aria-label="Close menu">
+          <button
+            type="button"
+            onClick={() => {
+              setIsAvatarPickerOpen(false);
+              onClose();
+            }}
+            aria-label="Close menu"
+          >
             <CloseIcon />
           </button>
         </div>
 
-        <div className="game-menu-profile">
-          <img
-            src="/assets/ProfileMain.png"
-            alt=""
-            width={180}
-            height={176}
-            draggable={false}
+        <button
+          type="button"
+          className="game-menu-profile is-interactive"
+          onClick={() => setIsAvatarPickerOpen(true)}
+          aria-label="Change profile icon"
+        >
+          <UserProfileAvatar
+            avatarId={selectedAvatarId}
+            displayName={displayName}
           />
           <div>
             <strong>{displayName}</strong>
             <span>{formatCompactNumber(wallet.availableBalance)}</span>
           </div>
-        </div>
+        </button>
 
         <div className="game-menu-options">
           <button
             type="button"
             className="game-menu-option"
+            onClick={() => setIsAvatarPickerOpen(true)}
+          >
+            <span>Profile Icon</span>
+            <span className="game-menu-avatar-pill">{activeAvatar.label}</span>
+          </button>
+          <button
+            type="button"
+            className="game-menu-option"
             onClick={() => {
+              setIsAvatarPickerOpen(false);
               onOpenHistory?.();
               onClose();
             }}
@@ -4141,6 +4518,7 @@ function GameSideDrawer({
               type="button"
               className="game-menu-option game-menu-leave"
               onClick={() => {
+                setIsAvatarPickerOpen(false);
                 onClose();
                 onLeave();
               }}
@@ -4150,6 +4528,14 @@ function GameSideDrawer({
           ) : null}
         </div>
       </aside>
+
+      <ProfileAvatarPickerDialog
+        isOpen={isAvatarPickerOpen}
+        displayName={displayName}
+        selectedAvatarId={selectedAvatarId}
+        onSelectAvatar={setSelectedAvatarId}
+        onClose={() => setIsAvatarPickerOpen(false)}
+      />
     </div>
   );
 }
@@ -4164,8 +4550,11 @@ function HomeSideDrawer({
   onOpenHistory,
   onStartMode,
 }) {
+  const [selectedAvatarId, setSelectedAvatarId] = useSelectedProfileAvatar();
+  const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
+
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || isAvatarPickerOpen) {
       return undefined;
     }
 
@@ -4178,19 +4567,23 @@ function HomeSideDrawer({
     window.addEventListener("keydown", handleKeyDown);
 
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isAvatarPickerOpen, isOpen, onClose]);
 
   if (!isOpen) {
     return null;
   }
 
   const displayName = profile?.displayName || "Guest Player";
+  const activeAvatar = resolveUserAvatarOption(selectedAvatarId);
 
   return (
     <div
       className="game-menu-scrim home-menu-scrim"
       role="presentation"
-      onClick={onClose}
+      onClick={() => {
+        setIsAvatarPickerOpen(false);
+        onClose();
+      }}
     >
       <aside
         className="game-menu-drawer home-menu-drawer"
@@ -4201,30 +4594,48 @@ function HomeSideDrawer({
       >
         <div className="game-menu-topbar">
           <span>Settings</span>
-          <button type="button" onClick={onClose} aria-label="Close settings">
+          <button
+            type="button"
+            onClick={() => {
+              setIsAvatarPickerOpen(false);
+              onClose();
+            }}
+            aria-label="Close settings"
+          >
             <CloseIcon />
           </button>
         </div>
 
-        <div className="game-menu-profile">
-          <img
-            src="/assets/ProfileMain.png"
-            alt=""
-            width={180}
-            height={176}
-            draggable={false}
+        <button
+          type="button"
+          className="game-menu-profile is-interactive"
+          onClick={() => setIsAvatarPickerOpen(true)}
+          aria-label="Change profile icon"
+        >
+          <UserProfileAvatar
+            avatarId={selectedAvatarId}
+            displayName={displayName}
           />
           <div>
             <strong>{displayName}</strong>
             <span>{formatCompactNumber(wallet.availableBalance)}</span>
           </div>
-        </div>
+        </button>
 
         <div className="game-menu-options">
           <button
             type="button"
             className="game-menu-option"
+            onClick={() => setIsAvatarPickerOpen(true)}
+          >
+            <span>Profile Icon</span>
+            <span className="game-menu-avatar-pill">{activeAvatar.label}</span>
+          </button>
+          <button
+            type="button"
+            className="game-menu-option"
             onClick={() => {
+              setIsAvatarPickerOpen(false);
               onOpenHistory?.();
               onClose();
             }}
@@ -4246,6 +4657,7 @@ function HomeSideDrawer({
             type="button"
             className="game-menu-option"
             onClick={() => {
+              setIsAvatarPickerOpen(false);
               onStartMode?.("online2");
               onClose();
             }}
@@ -4256,6 +4668,7 @@ function HomeSideDrawer({
             type="button"
             className="game-menu-option"
             onClick={() => {
+              setIsAvatarPickerOpen(false);
               onStartMode?.("online4");
               onClose();
             }}
@@ -4267,6 +4680,7 @@ function HomeSideDrawer({
               type="button"
               className="game-menu-option"
               onClick={() => {
+                setIsAvatarPickerOpen(false);
                 onClose();
                 exitGame(getLaunchCloseUrl());
               }}
@@ -4276,6 +4690,14 @@ function HomeSideDrawer({
           ) : null}
         </div>
       </aside>
+
+      <ProfileAvatarPickerDialog
+        isOpen={isAvatarPickerOpen}
+        displayName={displayName}
+        selectedAvatarId={selectedAvatarId}
+        onSelectAvatar={setSelectedAvatarId}
+        onClose={() => setIsAvatarPickerOpen(false)}
+      />
     </div>
   );
 }
@@ -4437,6 +4859,7 @@ function RollDiceButton({ value, onRollDice, rolling = false, showRollCue = fals
 
 function PlayerStatusCard({
   player,
+  avatar = USER_PROFILE_AVATAR_OPTIONS[0],
   color,
   isUser,
   isCurrentTurn,
@@ -4506,11 +4929,13 @@ function PlayerStatusCard({
         </div>
       ) : null}
       <div className="player-card-row">
+        <span className="user-profile-custom-avatar player-card-avatar">
+          <LobbyAvatarRound avatar={avatar} alt="" />
+        </span>
+
         <div className="player-card-copy">
-          <div className="player-card-name-row">
-            <strong>{player.name}</strong>
-            {isUser ? <span className="player-you-badge">You</span> : null}
-          </div>
+          <strong>{player.name}</strong>
+          {isUser ? <span className="player-you-badge">You</span> : null}
         </div>
 
         <div className="player-turn-column">
@@ -5241,6 +5666,29 @@ function BoardScreen({
     () => resolvePlayerCardRows(match.players, userPlayerId),
     [match.players, userPlayerId],
   );
+  const [selectedAvatarId] = useSelectedProfileAvatar();
+  const playerAvatarById = useMemo(() => {
+    const avatarsByPlayerId = new Map();
+    const userAvatar = resolveUserAvatarOption(selectedAvatarId);
+    const fallbackSeed = match.roomId || match.id || "ludo-match";
+    let opponentIndex = 0;
+
+    for (const seatPlayer of match.players) {
+      if (seatPlayer.id === userPlayerId) {
+        avatarsByPlayerId.set(seatPlayer.id, userAvatar);
+        continue;
+      }
+
+      const seed = seatPlayer.id || seatPlayer.name || fallbackSeed;
+      avatarsByPlayerId.set(
+        seatPlayer.id,
+        resolveOpponentAvatarOption(seed, opponentIndex),
+      );
+      opponentIndex += 1;
+    }
+
+    return avatarsByPlayerId;
+  }, [match.id, match.players, match.roomId, selectedAvatarId, userPlayerId]);
   const [isGameMenuOpen, setIsGameMenuOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isSoundOn, setIsSoundOn] = useSoundSetting();
@@ -5815,6 +6263,10 @@ function BoardScreen({
               <PlayerStatusCard
                 key={player.id}
                 player={player}
+                avatar={
+                  playerAvatarById.get(player.id) ??
+                  USER_PROFILE_AVATAR_OPTIONS[0]
+                }
                 color={player.color}
                 isUser={player.id === userPlayerId}
                 isCurrentTurn={visibleTurnUserId === player.id}
@@ -5883,6 +6335,10 @@ function BoardScreen({
               <PlayerStatusCard
                 key={player.id}
                 player={player}
+                avatar={
+                  playerAvatarById.get(player.id) ??
+                  USER_PROFILE_AVATAR_OPTIONS[0]
+                }
                 color={player.color}
                 isUser={player.id === userPlayerId}
                 isCurrentTurn={visibleTurnUserId === player.id}
@@ -5931,10 +6387,90 @@ function BoardScreen({
   );
 }
 
+function LobbyOpponentSlotCard({
+  slotIndex,
+  opponentCount,
+  roomSeed,
+  entryFee = 0,
+  assignedSeat = null,
+  isMatched,
+  isFailed,
+}) {
+  const avatarSeed =
+    assignedSeat?.userId || assignedSeat?.displayName || roomSeed;
+  const orderedAvatars = useMemo(
+    () => rotateLobbyAvatars(avatarSeed, slotIndex),
+    [avatarSeed, slotIndex],
+  );
+  const matchedAvatar = selectMatchedLobbyAvatar(orderedAvatars);
+  const reelDelay = `${-(slotIndex * 0.42).toFixed(2)}s`;
+  const seatLabel =
+    opponentCount === 1 ? "Opponent" : `Opponent ${slotIndex + 1}`;
+  const assignedName =
+    typeof assignedSeat?.displayName === "string"
+      ? assignedSeat.displayName.trim()
+      : "";
+  const resolvedName = isFailed
+    ? "Unavailable"
+    : assignedName || (isMatched ? "Player Ready" : "Searching...");
+
+  return (
+    <article
+      className={`lobby-faceoff-slot ${opponentCount > 1 ? "is-compact" : ""} ${isMatched ? "is-matched" : ""} ${isFailed ? "is-failed" : ""}`}
+      aria-label={`${seatLabel}: ${resolvedName}`}
+    >
+      <div
+        className={`lobby-slot-drum ${isMatched ? "is-matched" : ""} ${isFailed ? "is-failed" : ""}`}
+        style={{ "--slot-loop-count": orderedAvatars.length }}
+      >
+        {isMatched || isFailed ? (
+          <div className="lobby-slot-locked-stage">
+            <LobbyAvatarRound avatar={matchedAvatar} />
+          </div>
+        ) : (
+          <div className="lobby-slot-viewport" aria-hidden="true">
+            <div
+              className="lobby-slot-track"
+              style={{ animationDelay: reelDelay }}
+            >
+              {[...orderedAvatars, ...orderedAvatars].map(
+                (avatar, itemIndex) => (
+                  <div
+                    key={`${avatar.id}-${itemIndex}`}
+                    className="lobby-slot-item"
+                  >
+                    <LobbyAvatarRound avatar={avatar} />
+                  </div>
+                ),
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <strong className="lobby-faceoff-name">{resolvedName}</strong>
+
+      <div className="lobby-stake-pill">
+        <CoinChipIcon className="lobby-stake-coin" />
+        <span>
+          {isFailed
+            ? "—"
+            : isMatched
+              ? formatCompactNumber(entryFee)
+              : "..."}
+        </span>
+      </div>
+    </article>
+  );
+}
+
 function WaitingLobbyScreen({
   appState,
   room,
   countdownMs,
+  userPlayerId = null,
+  isConnecting = false,
+  isTransitionLocked = false,
   statusMessage = "",
   onLeave,
   onOpenWallet,
@@ -5943,11 +6479,41 @@ function WaitingLobbyScreen({
   const isStarting = isOnlineLobbyStarting(room);
   const isFailed = String(room?.status || "").toUpperCase() === "FINISHED";
   const hasTimedOut = countdownMs <= 0 || isStarting || isFailed;
+  const maxPlayers = Math.max(2, Number(room?.maxPlayers) || 2);
+  const realPlayerCount = Math.max(1, Number(room?.realPlayerCount) || 1);
+  const opponentCount = maxPlayers - 1;
+  const isFourPlayer = maxPlayers > 2;
+  const roomSeats = Array.isArray(room?.seats) ? room.seats : [];
+  const profileDisplayName = appState.profile?.displayName || "Guest Player";
+  const mySeat = roomSeats.find((seat) =>
+    userPlayerId ? seat.userId === userPlayerId : !seat.isBot,
+  );
+  const userDisplayName = mySeat?.displayName || profileDisplayName;
+  const opponentSeats = roomSeats.filter((seat) => {
+    if (mySeat?.userId) {
+      return seat.userId !== mySeat.userId;
+    }
+    if (userPlayerId) {
+      return seat.userId !== userPlayerId;
+    }
+    return seat.isBot || seat.displayName !== userDisplayName;
+  });
+  const entryFee = Number(room?.entryFee ?? 0);
+  const prizePool = Number(room?.prizePool) || entryFee * maxPlayers;
+  const roomSeed = room?.roomId || room?.roomCode || "online-room";
+  const shortRoomId = formatRoomIdLabel(room.roomId) || room.roomCode;
+  const [selectedAvatarId, setSelectedAvatarId] = useSelectedProfileAvatar();
+  const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
+
+  const stageTitle = room?.levelName || `${maxPlayers} Player Arena`;
+  const stageSubtitle = shortRoomId
+    ? `${maxPlayers}P • Room ${shortRoomId}`
+    : `${maxPlayers} Player`;
 
   return (
     <AppFrame
       screenClassName="screen-board screen-board-match screen-online-waiting"
-      backdrop={<GameBackdrop />}
+      backdrop={null}
     >
       <BoardHeader
         profile={appState.profile}
@@ -5960,82 +6526,176 @@ function WaitingLobbyScreen({
         <div className="board-status-banner">{statusMessage}</div>
       ) : null}
 
-      <section className="board-room-strip online-room-strip">
-        <div>
-          <span className="board-room-label">Room ID</span>
-          <strong>{formatRoomIdLabel(room.roomId) || room.roomCode}</strong>
-        </div>
-        <div>
-          <span className="board-room-label">Boot Amount</span>
-          <strong>{formatCurrency(room.entryFee ?? 0)}</strong>
-        </div>
-        <div>
-          <span className="board-room-label">Players</span>
-          <strong>
-            {room.realPlayerCount}/{room.maxPlayers}
-          </strong>
-        </div>
-      </section>
+      <div className="lobby-stage-canvas">
+        <header className="lobby-stage-crest">
+          <img
+            className="lobby-crest-logo"
+            src="/assets/brand.webp"
+            alt=""
+            width={1536}
+            height={1024}
+            draggable={false}
+          />
+          <div className="lobby-crest-shield">
+            <strong className="lobby-crest-title">{stageTitle}</strong>
+            <span className="lobby-crest-sub">{stageSubtitle}</span>
+          </div>
+        </header>
 
-      <section className="waiting-lobby-panel online-waiting-panel">
-        <div className="waiting-lobby-kicker-row">
-          <span className="panel-label">Online Lobby</span>
-          <span className="waiting-lobby-badge">
-            {room.realPlayerCount}/{room.maxPlayers} Seats
-          </span>
-        </div>
+        {isFourPlayer ? (
+          <div className="lobby-faceoff-stage is-4p">
+            <div className="lobby-faceoff-slot is-self is-compact">
+              <button
+                type="button"
+                className="lobby-self-avatar-button"
+                onClick={() => setIsAvatarPickerOpen(true)}
+                disabled={isTransitionLocked}
+                aria-label={`Change profile icon for ${userDisplayName}`}
+              >
+                <div className="lobby-self-frame is-compact">
+                  <UserProfileAvatar
+                    avatarId={selectedAvatarId}
+                    displayName={userDisplayName}
+                    className="lobby-self-avatar"
+                  />
+                </div>
+              </button>
 
-        <div className="online-seat-row" aria-label="Online seats">
-          {Array.from({ length: room.maxPlayers }, (_, index) => {
-            const isFilled = index < room.realPlayerCount;
+              <strong className="lobby-faceoff-name">{userDisplayName}</strong>
 
-            return (
-              <span
-                key={index}
-                className={isFilled ? "is-filled" : ""}
-                aria-label={isFilled ? "Filled seat" : "Open seat"}
-              />
-            );
-          })}
-        </div>
+              <div className="lobby-stake-pill">
+                <CoinChipIcon className="lobby-stake-coin" />
+                <span>{formatCompactNumber(entryFee)}</span>
+              </div>
+            </div>
 
-        <div className="waiting-timer-hero">
-          <span className="waiting-timer-label">Lobby Timer</span>
-          <strong className="waiting-timer-value">
-            {hasTimedOut ? "00:00" : formatCountdown(countdownMs)}
-          </strong>
-          <span className="waiting-timer-meta">
+            <div className="lobby-vs-wordmark is-compact" aria-hidden="true">
+              VS
+            </div>
+
+            <div className="lobby-opponents-row">
+              {Array.from({ length: opponentCount }, (_, slotIndex) => {
+                const assignedSeat = opponentSeats[slotIndex] ?? null;
+                const isMatched =
+                  Boolean(assignedSeat) ||
+                  slotIndex + 1 < realPlayerCount ||
+                  isStarting;
+
+                return (
+                  <LobbyOpponentSlotCard
+                    key={slotIndex}
+                    slotIndex={slotIndex}
+                    opponentCount={opponentCount}
+                    roomSeed={roomSeed}
+                    entryFee={entryFee}
+                    assignedSeat={assignedSeat}
+                    isMatched={isMatched}
+                    isFailed={isFailed}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="lobby-faceoff-stage is-2p">
+            <div className="lobby-faceoff-slot is-self">
+              <button
+                type="button"
+                className="lobby-self-avatar-button"
+                onClick={() => setIsAvatarPickerOpen(true)}
+                disabled={isTransitionLocked}
+                aria-label={`Change profile icon for ${userDisplayName}`}
+              >
+                <div className="lobby-self-frame">
+                  <UserProfileAvatar
+                    avatarId={selectedAvatarId}
+                    displayName={userDisplayName}
+                    className="lobby-self-avatar"
+                  />
+                </div>
+              </button>
+
+              <strong className="lobby-faceoff-name">{userDisplayName}</strong>
+
+              <div className="lobby-stake-pill">
+                <CoinChipIcon className="lobby-stake-coin" />
+                <span>{formatCompactNumber(entryFee)}</span>
+              </div>
+            </div>
+
+            <div className="lobby-vs-column" aria-hidden="true">
+              <span className="lobby-vs-wordmark">VS</span>
+            </div>
+
+            <LobbyOpponentSlotCard
+              slotIndex={0}
+              opponentCount={1}
+              roomSeed={roomSeed}
+              entryFee={entryFee}
+              assignedSeat={opponentSeats[0] ?? null}
+              isMatched={
+                Boolean(opponentSeats[0]) || realPlayerCount > 1 || isStarting
+              }
+              isFailed={isFailed}
+            />
+          </div>
+        )}
+
+        <div className="lobby-pot-box" role="status" aria-live="polite">
+          {isFailed ? (
+            <strong className="lobby-pot-value">Match Ended</strong>
+          ) : isConnecting ? (
+            <strong className="lobby-pot-value">--:--</strong>
+          ) : isStarting ? (
+            <div className="lobby-pot-row">
+              <CoinChipIcon className="lobby-pot-coin" />
+              <strong className="lobby-pot-value">
+                {formatCurrency(prizePool)}
+              </strong>
+            </div>
+          ) : (
+            <strong className="lobby-pot-value">
+              {hasTimedOut ? "00:00" : formatCountdown(countdownMs)}
+            </strong>
+          )}
+          <span className="lobby-pot-meta">
             {isFailed
-              ? "Match could not start"
-              : isStarting
-                ? "Starting match..."
-                : hasTimedOut
-                  ? "Preparing players..."
-                  : "Table starts when ready"}
+              ? "Could not start table"
+              : isConnecting
+                ? "Connecting to lobby..."
+                : isStarting
+                  ? "Starting match..."
+                  : hasTimedOut
+                    ? "Preparing players..."
+                    : `Prize Pool ${formatCurrency(prizePool)}`}
           </span>
         </div>
-
-        <p className="waiting-lobby-copy">
-          Your online table is being prepared. The match starts automatically
-          when the lobby is ready.
-        </p>
-
-        <aside className="lobby-miss-warning" role="note" aria-label="Turn warning">
-          <strong>Important</strong>
-          <p>
-            If you miss 2 turns in the match, you will be removed and your
-            opponent will win. Stay active and play on time.
-          </p>
-        </aside>
 
         <button
           type="button"
           className="waiting-leave-button"
           onClick={onLeave}
+          disabled={isTransitionLocked}
         >
-          Leave Lobby
+          {isTransitionLocked ? "Entering Table..." : "Leave Lobby"}
         </button>
-      </section>
+
+        <footer className="lobby-stage-footer">
+          <p>
+            Tip: If you miss 2 turns in the match, you will be removed and your
+            opponent will win.
+          </p>
+          <span className="lobby-stage-brand">Pot Ludo</span>
+        </footer>
+      </div>
+
+      <ProfileAvatarPickerDialog
+        isOpen={!isTransitionLocked && isAvatarPickerOpen}
+        displayName={userDisplayName}
+        selectedAvatarId={selectedAvatarId}
+        onSelectAvatar={setSelectedAvatarId}
+        onClose={() => setIsAvatarPickerOpen(false)}
+      />
     </AppFrame>
   );
 }
@@ -6068,46 +6728,6 @@ function BoardTransitionScreen({
         <span className="panel-secondary">
           {statusMessage || "Preparing your table..."}
         </span>
-      </section>
-    </AppFrame>
-  );
-}
-
-function OnlineLoadingScreen({
-  appState,
-  title = "Finding Table",
-  statusMessage = "",
-}) {
-  return (
-    <AppFrame
-      screenClassName="screen-board screen-board-match screen-online-loading"
-      backdrop={<GameBackdrop />}
-    >
-      <BoardHeader
-        profile={appState.profile}
-        wallet={appState.wallet}
-        onUtilities={() => {}}
-        onOpenWallet={() => {}}
-        onNotifications={() => {}}
-      />
-
-      <section className="online-loading-panel">
-        <div className="online-loading-emblem" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-          <span />
-        </div>
-
-        <div className="online-loading-copy">
-          <span className="panel-label">Play Online</span>
-          <strong>{title}</strong>
-          <p>{statusMessage || "Preparing your online lobby."}</p>
-        </div>
-
-        <div className="online-loading-progress" aria-hidden="true">
-          <span />
-        </div>
       </section>
     </AppFrame>
   );
@@ -6281,7 +6901,7 @@ function MatchPotIntroOverlay({ potAmount, phase }) {
       aria-live="polite"
     >
       <div className="match-pot-intro-card">
-        <span className="css-coin-icon match-pot-intro-coin" aria-hidden="true" />
+        <CoinChipIcon className="match-pot-intro-coin" />
         <span>Pot Amount</span>
         <strong>{formatCurrency(potAmount)}</strong>
       </div>
@@ -6433,7 +7053,7 @@ function MatchResultDialog({
               {summary.winnerName}
             </strong>
             <div className="match-result-pot-chip">
-              <span className="css-coin-icon match-result-pot-coin" aria-hidden="true" />
+              <CoinChipIcon className="match-result-pot-coin" />
               <span>Pot {formatCurrency(summary.potAmount)}</span>
             </div>
           </div>
@@ -7836,7 +8456,7 @@ function PrivateRoomPageShell({ appState }) {
   return (
     <>
       {isSessionBootstrapping ? (
-        <OnlineLoadingScreen
+        <BoardTransitionScreen
           appState={composedAppState}
           title="Loading Room"
           statusMessage={statusMessage || "Connecting to private table..."}
@@ -7943,16 +8563,6 @@ function PrivateRoomPageShell({ appState }) {
     </>
   );
 }
-
-const LEVEL_CARD_THEMES = [
-  "green",
-  "purple",
-  "orange",
-  "blue",
-  "red",
-  "teal",
-  "gold",
-];
 
 function formatLevelRupees(amount) {
   const value = Number(amount ?? 0);
@@ -8109,8 +8719,7 @@ function OnlineLevelSelectScreen({
               No {maxPlayers}-player levels are available right now.
             </div>
           ) : (
-            levels.map((level, index) => {
-              const theme = LEVEL_CARD_THEMES[index % LEVEL_CARD_THEMES.length];
+            levels.map((level) => {
               const prizePool =
                 level.prizePool ??
                 (maxPlayers === 2 ? level.prizePool2p : level.prizePool4p) ??
@@ -8118,12 +8727,12 @@ function OnlineLevelSelectScreen({
               return (
                 <article
                   key={level.id}
-                  className={`level-card level-card-${theme}`}
+                  className="level-card level-card-blue"
                 >
                   <div className="level-card-left">
                     <h2 className="level-card-title">{level.name}</h2>
                     <div className="level-card-entry-pill">
-                      <span className="level-card-coin" aria-hidden="true" />
+                      <CoinChipIcon className="level-card-coin" />
                       <div className="level-card-entry-copy">
                         <span className="level-card-entry-label">Entry Fees</span>
                         <strong className="level-card-entry-value">
@@ -8223,9 +8832,7 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
   );
   const [isLeavingOnlineRoom, setIsLeavingOnlineRoom] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const [statusMessage, setStatusMessage] = useState(
-    "Preparing online match...",
-  );
+  const [statusMessage, setStatusMessage] = useState("");
   const [session, setSession] = useState(null);
   const [wallet, setWallet] = useState(appState.wallet);
   const [isSessionBootstrapping, setIsSessionBootstrapping] = useState(
@@ -8238,20 +8845,36 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
   const [rollingDiceUserId, setRollingDiceUserId] = useState(null);
   const [isMatchIntroComplete, setIsMatchIntroComplete] = useState(false);
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false);
+  const [isMatchRevealPending, setIsMatchRevealPending] = useState(false);
   const socketRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
   const moveSyncTimeoutRef = useRef(null);
   const lobbyPollTimeoutRef = useRef(null);
+  const revealTimeoutRef = useRef(null);
   const snapshotPollTimeoutRef = useRef(null);
   const forfeitSyncTimeoutRef = useRef(null);
   const latestSequenceRef = useRef(match?.sequence ?? 0);
   const settledMatchIdRef = useRef(null);
   const isLeavingOnlineRoomRef = useRef(false);
   const lobbyStartingSinceRef = useRef(null);
+  const hasVisibleLobbyRef = useRef(false);
   const hasActiveOnlineSession = Boolean(
     lobbyRoom || (match?.id && match.phase !== "finished"),
   );
   const onlineUserPlayerId = session?.userId ?? appState.profile.id;
+  const pendingLobbyRoom = useMemo(
+    () => ({
+      roomId: "",
+      roomCode: "",
+      status: "WAITING",
+      maxPlayers,
+      entryFee: selectedEntryFee,
+      realPlayerCount: 1,
+      seats: [],
+      waitingDeadlineAt: null,
+    }),
+    [maxPlayers, selectedEntryFee],
+  );
 
   useLobbyBackgroundMusic(
     !isSessionBootstrapping &&
@@ -8291,9 +8914,15 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
     navigateToMenu(router);
   }, [router]);
   const startNewOnlineGame = useCallback(() => {
+    if (revealTimeoutRef.current) {
+      window.clearTimeout(revealTimeoutRef.current);
+      revealTimeoutRef.current = null;
+    }
+    hasVisibleLobbyRef.current = false;
+    setIsMatchRevealPending(false);
     setLobbyRoom(null);
     setMatch(null);
-    setStatusMessage("Preparing online match...");
+    setStatusMessage("");
     setIsOnlineBootstrapping(true);
     settledMatchIdRef.current = null;
     setOnlineRestartKey((currentKey) => currentKey + 1);
@@ -8350,6 +8979,11 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
       if (lobbyPollTimeoutRef.current) {
         window.clearTimeout(lobbyPollTimeoutRef.current);
         lobbyPollTimeoutRef.current = null;
+      }
+
+      if (revealTimeoutRef.current) {
+        window.clearTimeout(revealTimeoutRef.current);
+        revealTimeoutRef.current = null;
       }
 
       if (socketRef.current) {
@@ -8436,8 +9070,67 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
         }
 
         if (response.match && response.websocketPath) {
+          const normalizedMatch = normalizeMatchSnapshot(response.match);
+          const matchSeats = normalizedMatch.players.map((player) => ({
+            userId: player.id,
+            displayName: player.name,
+            color: player.color,
+            isBot: Boolean(player.isBot),
+          }));
+          const revealSeats =
+            Array.isArray(response.room?.seats) && response.room.seats.length > 1
+              ? response.room.seats
+              : matchSeats;
+
+          if (hasVisibleLobbyRef.current) {
+            const revealRoom = {
+              ...(response.room ?? {}),
+              status: "STARTING",
+              maxPlayers:
+                response.room?.maxPlayers ?? normalizedMatch.players.length,
+              seats: revealSeats,
+              realPlayerCount: Math.max(
+                1,
+                revealSeats.filter((seat) => !seat.isBot).length,
+              ),
+              occupiedSeats: revealSeats.length,
+              hasBots: revealSeats.some((seat) => seat.isBot),
+              waitingDeadlineAt: null,
+            };
+
+            setIsMatchRevealPending(true);
+            setLobbyRoom(revealRoom);
+            setIsOnlineBootstrapping(false);
+            setStatusMessage("");
+            settledMatchIdRef.current = null;
+            await refreshWallet(sessionToken);
+
+            if (cancelled || isLeavingOnlineRoomRef.current) {
+              return;
+            }
+
+            if (revealTimeoutRef.current) {
+              window.clearTimeout(revealTimeoutRef.current);
+            }
+            revealTimeoutRef.current = window.setTimeout(() => {
+              revealTimeoutRef.current = null;
+              if (cancelled || isLeavingOnlineRoomRef.current) {
+                return;
+              }
+              hasVisibleLobbyRef.current = false;
+              setIsMatchRevealPending(false);
+              setLobbyRoom(null);
+              applyFreshMatch(setMatch, normalizedMatch);
+              setStatusMessage("Syncing live match...");
+              connectSocket(response.websocketPath);
+            }, ONLINE_LOBBY_BOT_REVEAL_MS);
+            return;
+          }
+
+          hasVisibleLobbyRef.current = false;
+          setIsMatchRevealPending(false);
           setLobbyRoom(null);
-          applyFreshMatch(setMatch, normalizeMatchSnapshot(response.match));
+          applyFreshMatch(setMatch, normalizedMatch);
           setIsOnlineBootstrapping(false);
           settledMatchIdRef.current = null;
           await refreshWallet(sessionToken);
@@ -8448,6 +9141,8 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
           return;
         }
 
+        hasVisibleLobbyRef.current = Boolean(response.room);
+        setIsMatchRevealPending(false);
         setLobbyRoom(response.room);
         setMatch(null);
         setIsOnlineBootstrapping(false);
@@ -8963,12 +9658,20 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
       setIsLeavingOnlineRoom(true);
       setIsUtilityOpen(false);
       isLeavingOnlineRoomRef.current = true;
-      setStatusMessage(lobbyRoom ? "Leaving lobby..." : "Leaving room...");
+      setStatusMessage(
+        lobbyRoom || !match ? "Leaving lobby..." : "Leaving room...",
+      );
       await leaveOnlineRoom(session.sessionToken);
     } catch (error) {
       // Room/lobby may already be gone; still send the player home.
       setStatusMessage(error.message || "Leaving...");
     } finally {
+      if (revealTimeoutRef.current) {
+        window.clearTimeout(revealTimeoutRef.current);
+        revealTimeoutRef.current = null;
+      }
+      hasVisibleLobbyRef.current = false;
+      setIsMatchRevealPending(false);
       setIsLeaveConfirmOpen(false);
       setLobbyRoom(null);
       setMatch(null);
@@ -9004,30 +9707,22 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
   return (
     <>
       {isLeavingOnlineRoom ? (
-        <OnlineLoadingScreen
+        <BoardTransitionScreen
           appState={composedAppState}
           title="Returning Home"
           statusMessage={
             statusMessage ||
-            (lobbyRoom ? "Leaving lobby..." : "Leaving room...")
+            (lobbyRoom || !match ? "Leaving lobby..." : "Leaving room...")
           }
         />
-      ) : isSessionBootstrapping ||
-        isOnlineBootstrapping ||
-        (!lobbyRoom && !match) ? (
-        <OnlineLoadingScreen
-          appState={composedAppState}
-          statusMessage={
-            isSessionBootstrapping
-              ? statusMessage || "Connecting to game server..."
-              : statusMessage
-          }
-        />
-      ) : lobbyRoom ? (
+      ) : lobbyRoom || !match ? (
         <WaitingLobbyScreen
           appState={composedAppState}
-          room={lobbyRoom}
+          room={lobbyRoom ?? pendingLobbyRoom}
           countdownMs={lobbyCountdownMs}
+          userPlayerId={onlineUserPlayerId}
+          isConnecting={!lobbyRoom}
+          isTransitionLocked={isMatchRevealPending}
           statusMessage={statusMessage}
           onLeave={handleRequestLeaveOnlineRoom}
           onOpenWallet={undefined}
@@ -9060,9 +9755,9 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
 
       <ConfirmDialog
         isOpen={isLeaveConfirmOpen}
-        title={lobbyRoom ? "Leave Waiting Lobby?" : "Leave Online Room?"}
+        title={lobbyRoom || !match ? "Leave Waiting Lobby?" : "Leave Online Room?"}
         message={
-          lobbyRoom
+          lobbyRoom || !match
             ? "If you leave now, your seat will be removed from the waiting lobby and no coins will be deducted."
             : getLeaveActiveMatchMessage({
                 isPrivate: false,

@@ -236,6 +236,14 @@ interface MatchRepository : ReactiveMongoRepository<MatchDocument, String> {
     fun findByRoomId(roomId: String): Mono<MatchDocument>
 }
 
+data class RoomSeatSummary(
+    val userId: String,
+    val displayName: String,
+    val color: String,
+    @get:JsonProperty("isBot")
+    val isBot: Boolean,
+)
+
 data class RoomSummaryResponse(
     val roomId: String,
     val roomCode: String,
@@ -250,6 +258,7 @@ data class RoomSummaryResponse(
     val realPlayerCount: Int,
     val occupiedSeats: Int,
     val hasBots: Boolean,
+    val seats: List<RoomSeatSummary> = emptyList(),
     val waitingDeadlineAt: Instant?,
     val matchId: String?,
     val startRetryAt: Instant? = null,
@@ -799,6 +808,16 @@ internal fun RoomDocument.toSummary(): RoomSummaryResponse {
         realPlayerCount = countRealSeats(this),
         occupiedSeats = seats.size,
         hasBots = seats.any { it.isBot },
+        seats = seats
+            .filter { seat -> !seat.isAbandoned }
+            .map { seat ->
+                RoomSeatSummary(
+                    userId = seat.userId,
+                    displayName = seat.displayName,
+                    color = seat.color,
+                    isBot = seat.isBot,
+                )
+            },
         waitingDeadlineAt = effectiveWaitingDeadlineAt(),
         matchId = matchId,
         startRetryAt = startRetryAt,

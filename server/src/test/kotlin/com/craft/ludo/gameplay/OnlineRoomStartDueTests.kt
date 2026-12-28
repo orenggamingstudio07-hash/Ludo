@@ -200,6 +200,49 @@ class OnlineRoomStartDueTests {
         assertThat(shouldStartOnlineWaitingRoom(room, now.plusSeconds(3))).isTrue()
     }
 
+    @Test
+    fun `room summary exposes assigned bot display names while hiding abandoned seats`() {
+        val room = onlineWaitingRoom(
+            status = RoomStatus.STARTING,
+            maxPlayers = 4,
+            seats = listOf(
+                humanSeat("player-1", "blue"),
+                RoomSeat(
+                    userId = "abandoned-1",
+                    displayName = "GonePlayer",
+                    color = "green",
+                    isBot = false,
+                    isAbandoned = true,
+                    joinedAt = Instant.parse("2026-01-01T11:59:10Z"),
+                ),
+                RoomSeat(
+                    userId = "bot-1",
+                    displayName = "Aarav101",
+                    color = "red",
+                    isBot = true,
+                    joinedAt = Instant.parse("2026-01-01T12:00:00Z"),
+                ),
+            ),
+        )
+
+        val summary = room.toSummary()
+
+        assertThat(summary.seats).containsExactly(
+            RoomSeatSummary(
+                userId = "player-1",
+                displayName = "player-1",
+                color = "blue",
+                isBot = false,
+            ),
+            RoomSeatSummary(
+                userId = "bot-1",
+                displayName = "Aarav101",
+                color = "red",
+                isBot = true,
+            ),
+        )
+    }
+
     private fun humanSeat(userId: String, color: String): RoomSeat =
         RoomSeat(
             userId = userId,
