@@ -224,6 +224,87 @@ function EmptyWalletIcon(props) {
   );
 }
 
+function CopyIdIcon(props) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      {...props}
+    >
+      <rect
+        x="7"
+        y="7"
+        width="9"
+        height="9.5"
+        rx="2"
+        stroke="currentColor"
+        strokeWidth="1.6"
+      />
+      <path
+        d="M13 7V5.5C13 4.4 12.1 3.5 11 3.5H5.5C4.4 3.5 3.5 4.4 3.5 5.5V11C3.5 12.1 4.4 13 5.5 13H7"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function CopiedCheckIcon(props) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+      {...props}
+    >
+      <path
+        d="M4.5 10.5L8.25 14.25L15.75 6.25"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+async function copyTextToClipboard(value) {
+  const text = String(value ?? "").trim();
+  if (!text || typeof window === "undefined") {
+    return false;
+  }
+
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const copied = document.execCommand("copy");
+    textarea.remove();
+    return Boolean(copied);
+  } catch {
+    return false;
+  }
+}
+
 function classifyTransaction(item, resolvedTitle, resolvedOutcome) {
   const rawType = String(item?.type ?? "").toUpperCase();
   const textSignal = `${rawType} ${resolvedTitle ?? ""} ${resolvedOutcome ?? ""}`.toLowerCase();
@@ -377,6 +458,8 @@ export function HistoryFilterChips({ activeFilter, counts, onChangeFilter }) {
 
 export function HistoryTransactionCard({ entry, formatCurrency }) {
   const [isIdExpanded, setIsIdExpanded] = useState(false);
+  const [isCopied, setIsCopied] = useState(false);
+  const copyTimerRef = useRef(null);
   const amountPrefix = entry.isCredit ? "+" : "-";
   const toneClass = entry.isCredit ? "is-credit" : "is-debit";
   const badgeClass =
@@ -386,6 +469,34 @@ export function HistoryTransactionCard({ entry, formatCurrency }) {
         ? "is-credit"
         : "is-debit";
   const hasLongId = Boolean(entry.roundId && entry.roundId.length > 18);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  async function handleCopyId() {
+    if (!entry.roundId) {
+      return;
+    }
+
+    const copied = await copyTextToClipboard(entry.roundId);
+    if (!copied) {
+      return;
+    }
+
+    setIsCopied(true);
+    if (copyTimerRef.current) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setIsCopied(false);
+      copyTimerRef.current = null;
+    }, 1600);
+  }
 
   return (
     <article className={`history-tx-card ${toneClass}`}>
@@ -402,23 +513,39 @@ export function HistoryTransactionCard({ entry, formatCurrency }) {
           ) : null}
 
           {entry.roundId ? (
-            hasLongId ? (
+            <div className="history-tx-bet-id-row">
+              {hasLongId ? (
+                <button
+                  type="button"
+                  className={`history-tx-bet-id is-expandable ${isIdExpanded ? "is-expanded" : ""}`.trim()}
+                  aria-expanded={isIdExpanded}
+                  onClick={() => setIsIdExpanded((current) => !current)}
+                  title={entry.roundId}
+                >
+                  <span className="history-tx-bet-id-prefix">Bet ID:</span>{" "}
+                  <span className="history-tx-bet-id-value">
+                    {entry.roundId}
+                  </span>
+                </button>
+              ) : (
+                <span className="history-tx-bet-id">
+                  <span className="history-tx-bet-id-prefix">Bet ID:</span>{" "}
+                  <span className="history-tx-bet-id-value">
+                    {entry.roundId}
+                  </span>
+                </span>
+              )}
+
               <button
                 type="button"
-                className={`history-tx-bet-id is-expandable ${isIdExpanded ? "is-expanded" : ""}`.trim()}
-                aria-expanded={isIdExpanded}
-                onClick={() => setIsIdExpanded((current) => !current)}
-                title={entry.roundId}
+                className={`history-tx-copy-button ${isCopied ? "is-copied" : ""}`.trim()}
+                onClick={handleCopyId}
+                aria-label={isCopied ? "Match ID copied" : "Copy match ID"}
+                title={isCopied ? "Copied" : "Copy ID"}
               >
-                <span className="history-tx-bet-id-prefix">Bet ID:</span>{" "}
-                <span className="history-tx-bet-id-value">{entry.roundId}</span>
+                {isCopied ? <CopiedCheckIcon /> : <CopyIdIcon />}
               </button>
-            ) : (
-              <span className="history-tx-bet-id">
-                <span className="history-tx-bet-id-prefix">Bet ID:</span>{" "}
-                <span className="history-tx-bet-id-value">{entry.roundId}</span>
-              </span>
-            )
+            </div>
           ) : null}
 
           <time className="history-tx-date">{entry.dateLabel}</time>
@@ -444,7 +571,7 @@ function HistoryLoadingSkeleton() {
       className="history-tx-list history-skeleton"
       aria-busy="true"
       aria-hidden="true"
-      inert=""
+      inert
     >
       {SKELETON_PLACEHOLDER_IDS.map((id) => (
         <article key={id} className="history-tx-card history-tx-card-skeleton">

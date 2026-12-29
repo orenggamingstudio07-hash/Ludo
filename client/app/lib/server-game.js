@@ -865,6 +865,7 @@ export async function submitMatchMove(sessionToken, matchId, tokenIndex) {
   return requestJson(`/api/v1/matches/${matchId}/moves`, {
     method: "POST",
     sessionToken,
+    signal: AbortSignal.timeout(10000),
     body: {
       tokenIndex,
     },
@@ -875,6 +876,7 @@ export async function rollMatchDice(sessionToken, matchId) {
   return requestJson(`/api/v1/matches/${matchId}/roll`, {
     method: "POST",
     sessionToken,
+    signal: AbortSignal.timeout(10000),
   });
 }
 

@@ -1638,14 +1638,28 @@ function isTokenSelectable(selectableTokenIndexes, tokenIndex) {
   );
 }
 
-function resolveForcedAutoMoveToken(selectableTokenIndexes) {
-  // Only auto-play when there is exactly one legal move.
-  // If a six can also open yard tokens, let the player choose.
-  if (!selectableTokenIndexes || selectableTokenIndexes.length !== 1) {
+function resolveForcedAutoMoveToken(selectableTokenIndexes, tokens = null) {
+  if (!selectableTokenIndexes?.length) {
     return null;
   }
 
-  return Number(selectableTokenIndexes[0]);
+  if (selectableTokenIndexes.length === 1) {
+    return Number(selectableTokenIndexes[0]);
+  }
+
+  // When every movable pawn is still inside the starting base (-1), all choices
+  // are identical (e.g. rolling a 6 at the start with all pawns in base),
+  // so automatically bring out the first base pawn.
+  if (
+    Array.isArray(tokens) &&
+    selectableTokenIndexes.every(
+      (tokenIndex) => Number(tokens[Number(tokenIndex)]) === -1,
+    )
+  ) {
+    return Number(selectableTokenIndexes[0]);
+  }
+
+  return null;
 }
 
 const MAX_MISSED_TURNS = 3;
@@ -2293,6 +2307,7 @@ function rollInteractiveMatch(match) {
 
   const forcedTokenIndex = resolveForcedAutoMoveToken(
     selectableTokenIndexes,
+    activePlayer.tokens,
   );
 
   if (forcedTokenIndex == null) {
@@ -5475,6 +5490,9 @@ function BoardScreen({
     dice: match.dice ?? null,
   });
   const opponentSpinTimeoutRef = useRef(null);
+  const userAutoMoveReleaseTimeoutRef = useRef(null);
+  const wasUserRollingRef = useRef(false);
+  const boardSyncMatchRef = useRef(match);
   const queuedBoardMatchRef = useRef(match);
   const opponentSpinStartedAtRef = useRef(0);
   const opponentRollSoundKeyRef = useRef(null);
@@ -5802,14 +5820,20 @@ function BoardScreen({
       : null;
 
   useEffect(() => {
+    boardSyncMatchRef.current = match;
     setBoardSyncMatch(match);
     queuedBoardMatchRef.current = match;
     setOpponentDiceSpin(null);
     opponentSpinStartedAtRef.current = 0;
     opponentRollSoundKeyRef.current = null;
+    wasUserRollingRef.current = false;
     if (opponentSpinTimeoutRef.current) {
       window.clearTimeout(opponentSpinTimeoutRef.current);
       opponentSpinTimeoutRef.current = null;
+    }
+    if (userAutoMoveReleaseTimeoutRef.current) {
+      window.clearTimeout(userAutoMoveReleaseTimeoutRef.current);
+      userAutoMoveReleaseTimeoutRef.current = null;
     }
     previousOpponentDiceRef.current = {
       turnUserId: match.currentTurnUserId,
@@ -5822,8 +5846,45 @@ function BoardScreen({
 
     if (isPotIntroBlocking) {
       if (!opponentDiceSpin) {
+        boardSyncMatchRef.current = match;
         setBoardSyncMatch(match);
       }
+      return undefined;
+    }
+
+    // Hold auto-moved human pawn updates while the user's dice is still spinning,
+    // then pause briefly once the dice face lands so the player sees the number
+    // (e.g. 6) before the pawn steps out of the base.
+    if (rollingDiceUserId === userPlayerId) {
+      wasUserRollingRef.current = true;
+      if (userAutoMoveReleaseTimeoutRef.current) {
+        window.clearTimeout(userAutoMoveReleaseTimeoutRef.current);
+        userAutoMoveReleaseTimeoutRef.current = null;
+      }
+      return undefined;
+    }
+
+    if (wasUserRollingRef.current) {
+      wasUserRollingRef.current = false;
+      const didAutoMoveUserPawn = !sameBoardTokenState(
+        boardSyncMatchRef.current.players,
+        match.players,
+      );
+      if (didAutoMoveUserPawn) {
+        if (userAutoMoveReleaseTimeoutRef.current) {
+          window.clearTimeout(userAutoMoveReleaseTimeoutRef.current);
+        }
+        userAutoMoveReleaseTimeoutRef.current = window.setTimeout(() => {
+          userAutoMoveReleaseTimeoutRef.current = null;
+          const latestMatch = queuedBoardMatchRef.current;
+          boardSyncMatchRef.current = latestMatch;
+          setBoardSyncMatch(latestMatch);
+        }, 220);
+        return undefined;
+      }
+    }
+
+    if (userAutoMoveReleaseTimeoutRef.current) {
       return undefined;
     }
 
@@ -5911,6 +5972,7 @@ function BoardScreen({
 
         // 2) Then release the queued goti move after the face is visible
         opponentSpinTimeoutRef.current = window.setTimeout(() => {
+          boardSyncMatchRef.current = queuedBoardMatchRef.current;
           setBoardSyncMatch(queuedBoardMatchRef.current);
           opponentSpinTimeoutRef.current = window.setTimeout(() => {
             opponentSpinTimeoutRef.current = null;
@@ -5936,6 +5998,7 @@ function BoardScreen({
       return undefined;
     }
 
+    boardSyncMatchRef.current = match;
     setBoardSyncMatch(match);
     return undefined;
   }, [
@@ -5944,6 +6007,7 @@ function BoardScreen({
     isPassingDice,
     match,
     opponentDiceSpin,
+    rollingDiceUserId,
     userPlayerId,
   ]);
 
@@ -5952,6 +6016,10 @@ function BoardScreen({
       if (opponentSpinTimeoutRef.current) {
         window.clearTimeout(opponentSpinTimeoutRef.current);
         opponentSpinTimeoutRef.current = null;
+      }
+      if (userAutoMoveReleaseTimeoutRef.current) {
+        window.clearTimeout(userAutoMoveReleaseTimeoutRef.current);
+        userAutoMoveReleaseTimeoutRef.current = null;
       }
     };
   }, []);
@@ -8153,6 +8221,7 @@ function PrivateRoomPageShell({ appState }) {
 
     const forcedTokenIndex = resolveForcedAutoMoveToken(
       match.selectableTokenIndexes,
+      match.players?.[match.currentPlayerIndex]?.tokens,
     );
 
     if (forcedTokenIndex == null) {
@@ -8201,6 +8270,7 @@ function PrivateRoomPageShell({ appState }) {
 
       const forcedTokenIndex = resolveForcedAutoMoveToken(
         normalizedMatch.selectableTokenIndexes,
+        normalizedMatch.players?.[normalizedMatch.currentPlayerIndex]?.tokens,
       );
       if (
         normalizedMatch.phase === "awaiting-move" &&
@@ -9256,6 +9326,7 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
 
     const forcedTokenIndex = resolveForcedAutoMoveToken(
       match.selectableTokenIndexes,
+      match.players?.[match.currentPlayerIndex]?.tokens,
     );
 
     if (forcedTokenIndex == null) {
@@ -9304,6 +9375,7 @@ function OnlineBoardPageShell({ appState, configuredMaxPlayers }) {
 
       const forcedTokenIndex = resolveForcedAutoMoveToken(
         normalizedMatch.selectableTokenIndexes,
+        normalizedMatch.players?.[normalizedMatch.currentPlayerIndex]?.tokens,
       );
       if (
         normalizedMatch.phase === "awaiting-move" &&
@@ -9748,6 +9820,7 @@ function LocalBoardPageShell({ mode, appState }) {
       ) {
         const forcedTokenIndex = resolveForcedAutoMoveToken(
           currentMatch.selectableTokenIndexes,
+          activePlayer.tokens,
         );
 
         if (forcedTokenIndex != null) {

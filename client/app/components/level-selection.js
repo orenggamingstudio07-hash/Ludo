@@ -255,7 +255,7 @@ function LevelLoadingSkeletonList() {
       className="level-arena-skeleton-list"
       aria-busy="true"
       aria-hidden="true"
-      inert=""
+      inert
     >
       {SKELETON_LEVEL_IDS.map((id, index) => (
         <article

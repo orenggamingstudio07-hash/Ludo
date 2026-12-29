@@ -977,12 +977,27 @@ internal fun movableTokenIndexes(player: MatchPlayerState, diceValue: Int): List
     }
 }
 
+@JvmOverloads
 internal fun resolveForcedAutoMoveToken(
     selectableTokenIndexes: List<Int>,
+    tokens: List<Int>? = null,
 ): Int? {
-    // Only auto-play when there is exactly one legal move.
-    // If a six can also open yard tokens, let the player choose.
-    return selectableTokenIndexes.singleOrNull()
+    if (selectableTokenIndexes.isEmpty()) {
+        return null
+    }
+
+    if (selectableTokenIndexes.size == 1) {
+        return selectableTokenIndexes.first()
+    }
+
+    // When every movable pawn is still inside the starting base (-1), all choices
+    // are identical (e.g. rolling a 6 at the start with all 4 pawns in the base),
+    // so automatically bring out the first base pawn.
+    if (tokens != null && selectableTokenIndexes.all { tokenIndex -> tokens.getOrNull(tokenIndex) == -1 }) {
+        return selectableTokenIndexes.first()
+    }
+
+    return null
 }
 
 internal fun resolveTwoPlayerForfeitWinner(
@@ -2048,7 +2063,10 @@ class MatchService(
             return rolledMatch
         }
 
-        val forcedTokenIndex = resolveForcedAutoMoveToken(selectableTokenIndexes)
+        val forcedTokenIndex = resolveForcedAutoMoveToken(
+            selectableTokenIndexes = selectableTokenIndexes,
+            tokens = rollingPlayer.tokens,
+        )
             ?: return rolledMatch
 
         return applyTokenMove(rolledMatch, forcedTokenIndex, now)
@@ -2145,7 +2163,10 @@ class MatchService(
     }
 
     private fun handleHumanTimeout(match: MatchDocument, now: Instant): Mono<MatchDocument> {
-        val forcedTokenIndex = resolveForcedAutoMoveToken(match.selectableTokenIndexes)
+        val forcedTokenIndex = resolveForcedAutoMoveToken(
+            selectableTokenIndexes = match.selectableTokenIndexes,
+            tokens = match.players.getOrNull(match.currentPlayerIndex)?.tokens,
+        )
 
         // Only auto-move when there is exactly one legal choice.
         // If the player had multiple options and timed out, count a missed turn.
