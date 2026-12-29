@@ -6954,7 +6954,7 @@ progress.board-transition-progress:dir(rtl):indeterminate::-moz-progress-bar {
 .settings-drawer-scrim.is-side-right .settings-drawer-sheet {
   scroll-snap-align: end;
   border-left: 1px solid var(--settings-border-strong);
-  border-radius: 22px 0 0 22px;
+  border-radius: 0;
   box-shadow:
     inset 1px 0 0 rgba(255, 255, 255, 0.08),
     -16px 0 42px rgba(3, 8, 22, 0.56);
@@ -6963,7 +6963,7 @@ progress.board-transition-progress:dir(rtl):indeterminate::-moz-progress-bar {
 .settings-drawer-scrim.is-side-left .settings-drawer-sheet {
   scroll-snap-align: start;
   border-right: 1px solid var(--settings-border-strong);
-  border-radius: 0 22px 22px 0;
+  border-radius: 0;
   box-shadow:
     inset -1px 0 0 rgba(255, 255, 255, 0.08),
     16px 0 42px rgba(3, 8, 22, 0.56);
@@ -7862,7 +7862,7 @@ progress.board-transition-progress:dir(rtl):indeterminate::-moz-progress-bar {
   overflow: hidden;
   scroll-snap-align: end;
   border-left: 1px solid var(--history-border-strong);
-  border-radius: 20px 0 0 20px;
+  border-radius: 0;
   background:
     linear-gradient(180deg, var(--history-surface) 0%, var(--history-bg) 100%);
   color: var(--history-text-primary);
